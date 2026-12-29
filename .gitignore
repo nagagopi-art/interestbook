@@ -7,3 +7,4 @@ mobile/android/keystore.properties
 *.keystore
 *.apk
 deploy/*.tar.gz
+.neon

@@ -4,8 +4,9 @@ Render runs the app. Neon keeps the data. The code comes from the GitHub reposit
 
 ## 1. Neon (the database)
 
-1. Sign up at [neon.com](https://neon.com) and create a project. Choose the region **AWS Asia Pacific (Singapore)**, close to Render's Singapore servers.
-2. Click **Connect** and copy the connection string. It starts with `postgresql://`.
+The project `hidden-morning-62492662` (AWS US East 2, Ohio) is already set up, and `render.yaml` puts the app in Ohio too, because the app and its database must be close together. If you use a database in another region, change `region` in `render.yaml` before the first deploy.
+
+Open the project in [console.neon.tech](https://console.neon.tech), click **Connect** and copy the connection string. It starts with `postgresql://`.
 
 Keep that text secret: anyone who has it can read all the data. Do not put it in GitHub, WhatsApp or email.
 

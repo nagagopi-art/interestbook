@@ -103,7 +103,8 @@ async function openSqlite(file) {
 async function openPostgres(url) {
   const { default: pg } = await import('pg');
   const pool = new pg.Pool({
-    connectionString: url,
+    // Always check the server's certificate; newer pg versions would treat 'require' as weaker.
+    connectionString: url.replace(/sslmode=(prefer|require|verify-ca)\b/, 'sslmode=verify-full'),
     max: 5,
     connectionTimeoutMillis: 20000,
     types: { getTypeParser: (oid, format) => (oid === 20 ? Number : pg.types.getTypeParser(oid, format)) }, // BIGINT as number

@@ -8,6 +8,8 @@
   },
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning src/index.js",
+    "start:neon": "node --disable-warning=ExperimentalWarning --env-file=../.env.local src/index.js",
+    "build": "node build-check.js",
     "import": "node --disable-warning=ExperimentalWarning src/import.js",
     "test": "node --disable-warning=ExperimentalWarning --test",
     "reset-password": "node --disable-warning=ExperimentalWarning src/reset-password.js"
