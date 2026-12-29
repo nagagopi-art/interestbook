@@ -99,7 +99,7 @@ Settings (environment variables): `PORT` (4000), `HOST` (`0.0.0.0`), `DB_FILE` (
 
 In a browser on a computer, each user can download their own loans with **Profile > Download all loans**.
 
-Whoever runs the server can save everything, including the data of all accounts and ID photos, so keep the file private. On this PC, for the online database: in `server/`, run `npm run backup:neon -- "C:\path\to\folder"` (it uses the address in `.env.local`). For the local database, stop the server and copy `server/data/interest.db`; to restore it, put it back in the same place.
+Whoever runs the server can save everything, including the data of all accounts and ID photos, so keep the file private. On this PC, for the online database: in `server/`, run `npm run backup:neon -- "C:\path\to\folder"` (it uses the address in `.env.local`). The Windows scheduled task "Interest Book weekly backup" does this every Sunday at 8 PM with `server/backup-weekly.ps1`; results are in `backup-log.txt` in the backup folder. For the local database, stop the server and copy `server/data/interest.db`; to restore it, put it back in the same place.
 
 ## Other tasks
 
