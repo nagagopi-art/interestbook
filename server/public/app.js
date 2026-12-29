@@ -8,7 +8,7 @@ if (IN_APP && localStorage.server) {
   localStorage.removeItem('server');
 }
 
-const VERSION = '1.7';
+const VERSION = '1.8';
 
 const store = {
   get token() { return localStorage.token || ''; },
@@ -276,9 +276,43 @@ function forgotPage() {
 }
 
 // ---------- pages ----------
+// ---------- loan assistant ----------
+const ASK = ['Who has to pay this week?', 'Who is late?', 'How much is left to collect?', 'Payments received this month'];
+const chips = (list) => `<div class="chips">${list.map((q) => `<button type="button" class="chip" data-ask="${esc(q)}">${esc(q)}</button>`).join('')}</div>`;
+const askForm = `<form class="ask"><div class="err"></div><input name="question" maxlength="300" placeholder="Ask about your loans…" aria-label="Ask about your loans" autocomplete="off" required><button type="submit">Ask</button></form>`;
+let chat = { token: '', messages: [] }; // kept until the app closes, and never shown to another account
+function askNow(question) {
+  if (chat.token !== store.token) chat = { token: store.token, messages: [] };
+  const mine = chat;
+  const reply = { wait: true };
+  mine.messages.push({ mine: true, text: question }, reply);
+  const redraw = () => { if (location.hash === '#/chat' && mine.token === store.token) render(); };
+  api('/chat', 'POST', { question }).then((r) => Object.assign(reply, r), (e) => { reply.text = e.message; }).finally(() => { reply.wait = false; redraw(); });
+  go('#/chat');
+}
+async function chatPage() {
+  if (chat.token !== store.token) chat = { token: store.token, messages: [] };
+  const { messages } = chat;
+  return () => {
+    show('Loan assistant', `
+      <div class="chat" aria-live="polite">
+        <div class="msg">Ask me about loans, return dates, payments and interest. I answer only from your own records.</div>
+        ${messages.map((m) => (m.mine ? `<div class="msg mine">${esc(m.text)}</div>` : `<div class="msg">${m.wait ? 'Checking your loans…' : esc(m.text)}
+          ${(m.items ?? []).map((i) => `<a href="${esc(i.href)}"><b>${esc(i.title)}</b><span class="soft">${esc(i.detail)}</span></a>`).join('')}
+          ${m.suggestions ? chips(m.suggestions) : ''}</div>`)).join('')}
+      </div>
+      ${messages.length ? '' : chips(ASK)}
+      ${askForm}`, { back: '#/' });
+    onSubmit($('form'), async (f) => askNow(f.question));
+    onClick('[data-ask]', (b) => askNow(b.dataset.ask));
+    if (messages.length) scrollTo(0, document.body.scrollHeight);
+  };
+}
+
 async function homePage() {
   const [{ totals: t, counts, overdue, recent }, me] = await Promise.all([api('/dashboard'), api('/me')]);
-  return () => show(me.business || 'Interest Book', `
+  return () => {
+    show(me.business || 'Interest Book', `
     ${me.fullName ? `<p class="soft">Welcome, ${esc(me.fullName)}</p>` : ''}
     ${me.devices > 1 ? `<a class="card notice" href="#/devices">This account is logged in on ${me.devices} devices <span aria-hidden="true">›</span></a>` : ''}
     <div class="card hero">
@@ -292,6 +326,11 @@ async function homePage() {
       <div class="card"><span class="soft">Interest earned</span><b class="good">${inr(t.interestReceived)}</b></div>
       <div class="card"><span class="soft">Open loans</span><b>${counts.active + counts.overdue}</b></div>
     </div>
+    <div class="card">
+      <b>Loan assistant</b>
+      ${askForm}
+      ${chips(ASK)}
+    </div>
     <div class="card">${lines([
       ['Principal received', inr(t.principalReceived)],
       ['Total interest so far', inr(t.interestTotal)],
@@ -301,6 +340,9 @@ async function homePage() {
     ${overdue.length ? `<h2 class="bad">Past return date (${overdue.length})</h2>${loanList(overdue)}` : ''}
     <h2>Latest loans</h2>
     ${loanList(recent, 'No loans yet. Tap “New loan” to add the first one.')}`);
+    onSubmit($('form'), async (f) => askNow(f.question));
+    onClick('[data-ask]', (b) => askNow(b.dataset.ask));
+  };
 }
 
 async function loansPage(_id, params) {
@@ -851,7 +893,7 @@ const NAV = [
   ['#/people', 'People', '<circle cx="9" cy="8" r="4"/><path d="M2 20c0-4 3-6 7-6s7 2 7 6M16 4a4 4 0 010 8M18 14c3 1 4 3 4 6"/>'],
   ['#/settings', 'Profile', '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="10" r="3"/><path d="M6.5 19c1-3 3-4 5.5-4s4.5 1 5.5 4"/>'],
 ];
-const ROUTES = { '': homePage, loans: loansPage, loan: loanPage, pay: payPage, new: loanFormPage, edit: loanFormPage, people: peoplePage, person: personPage, proof: proofPage, settings: settingsPage, recovery: recoveryPage, devices: devicesPage, linkdevice: showLinkPage, profile: profilePage, password: passwordPage, delete: deletePage };
+const ROUTES = { '': homePage, loans: loansPage, loan: loanPage, pay: payPage, new: loanFormPage, edit: loanFormPage, people: peoplePage, person: personPage, proof: proofPage, settings: settingsPage, recovery: recoveryPage, chat: chatPage, devices: devicesPage, linkdevice: showLinkPage, profile: profilePage, password: passwordPage, delete: deletePage };
 
 let current = 0;
 async function render() {

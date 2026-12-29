@@ -104,3 +104,16 @@ button:disabled { opacity: .6; }
 .btn.plain + .btn.plain { margin-top: 12px; }
 .notice { display: flex; justify-content: space-between; font-weight: 600; color: var(--brand); text-decoration: none; }
 #qr svg { display: block; width: min(100%, 280px); height: auto; margin: 12px auto; border-radius: 8px; }
+
+/* Loan assistant */
+.ask { display: flex; gap: 8px; margin-top: 10px; }
+.ask .err { display: none; }
+.ask input { margin: 0; flex: 1; min-width: 0; }
+.ask button { width: auto; margin: 0; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+button.chip { width: auto; min-height: 38px; margin: 0; padding: 6px 12px; border-radius: 19px; background: transparent; color: var(--brand); font-size: .85rem; }
+.chat { display: flex; flex-direction: column; gap: 10px; }
+.msg { max-width: 88%; align-self: flex-start; padding: 10px 14px; border-radius: 14px 14px 14px 4px; background: var(--card); border: 1px solid var(--line); overflow-wrap: anywhere; }
+.msg.mine { align-self: flex-end; border-radius: 14px 14px 4px 14px; background: var(--brand); color: var(--on-brand); }
+.msg a { display: block; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); color: var(--ink); text-decoration: none; }
+.msg a span { display: block; }

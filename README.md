@@ -42,6 +42,10 @@ To use a server running on this PC instead, open its address in the phone's brow
 - To add a device without typing the password: on a logged-in device use **Profile > Devices > Link a device**, and on the new one **Link with QR code**. The code works once, for 2 minutes.
 - There is no limit on the number of accounts, but one internet connection can create at most 30 an hour.
 
+## Loan assistant
+
+The home page has a chat for questions such as "Who has to pay this week?", "How much does Ravi owe?" or "Interest on 50000 at 2% for 3 months". It is built into the server (`server/src/chat.js`), understands common questions in English, and answers only from the account's own records. Nothing goes to an outside AI service.
+
 ## iPhone, Windows and Mac
 
 These use the same app from the browser; there is nothing to download.

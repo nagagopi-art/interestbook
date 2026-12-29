@@ -1,0 +1,62 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { answer } from '../src/chat.js';
+
+const today = '2026-12-29'; // a Tuesday
+const loan = (id, borrowerId, borrowerName, o) => ({ id, borrowerId, borrowerName, status: 'active', principal: 1000, startDate: '2026-11-29', dueDate: null, days: 30, interestReceived: 0, interestDue: 20, principalDue: 1000, totalDue: 1020, closedOn: null, payments: [], ...o });
+const pay = (date, amount, o) => ({ date, amount, kind: 'payment', toInterest: 0, toPrincipal: amount, ...o });
+const loans = [
+  loan(1, 1, 'Ravi Kumar', { dueDate: '2026-12-31', payments: [pay('2026-12-05', 300, { toInterest: 100, toPrincipal: 200 }), pay('2026-11-30', 50), pay('2026-12-06', 999, { kind: 'discount' })] }),
+  loan(2, 2, 'Sita', { dueDate: '2026-12-20', status: 'overdue', principal: 5000, principalDue: 5000, interestDue: 0.5, totalDue: 5000.5, startDate: '2026-12-01' }),
+  loan(3, 3, 'Ravi', { dueDate: '2027-01-15' }),
+  loan(4, 4, 'May', {}),
+  loan(5, 5, 'Old Client', { status: 'closed', totalDue: 0, principalDue: 0, interestDue: 0, interestReceived: 70, closedOn: '2026-12-10' }),
+];
+const ask = (q) => answer(q, loans, today);
+const ids = (q) => (ask(q).items ?? []).map((i) => i.href.split('/').at(-1)).join();
+
+test('return dates', () => {
+  assert.equal(ids('Who has to pay this week?'), '1');
+  assert.equal(ids('repayments due tomorrow'), '');
+  assert.equal(ids('payments due on 31 dec'), '1');
+  assert.equal(ids('due on 15/01/2027?'), '3');
+  assert.equal(ids('who should pay next month'), '3', 'goes over the year end');
+  assert.equal(ids('due in the next 20 days'), '1,3');
+  assert.equal(ids('show all due dates'), '2,1,3', 'earliest first');
+  assert.equal(ids('loans without a return date'), '4');
+  assert.match(ask('due today').text, /No loan has its return date today/);
+  assert.match(ask('due this week').items[0].detail, /31 Dec 2026 \(in 2 days\)/);
+});
+test('late', () => {
+  for (const q of ['Who is late?', 'overdue loans', "who hasn't paid", 'who has not paid yet']) assert.equal(ids(q), '2', q);
+  assert.match(ask('late').items[0].detail, /9 days late/);
+});
+test('people', () => {
+  assert.equal(ids('How much does Ravi Kumar owe?'), '1');
+  assert.equal(ids('how much does sita owe'), '2');
+  assert.match(ask("What is Sita's balance").text, /₹5,000\.50 left to pay/);
+  assert.equal(ids('when will ravi pay'), '3', 'the full name wins');
+  assert.equal(ids('kumar due date'), '1');
+  assert.match(ask('did ravi kumar pay? show payments received').text, /paid ₹350 in 2 payments\. The last one was ₹300 on 5 Dec 2026/, 'a discount is not a payment');
+  assert.match(ask('has Sita paid').text, /No payments from Sita/);
+  assert.match(ask('client balance').text, /nothing is left to pay/);
+  assert.equal(ids('payments received in may'), '', 'May the month, not the person');
+});
+test('totals', () => {
+  assert.match(ask('How much is left to collect?').text, /₹8,060\.50 is left.*₹8,000 principal \+ ₹60\.50 interest, on 4 open loans\. 1 past/);
+  assert.match(ask('Payments received this month').text, /₹300 this month in 1 payment: ₹100 interest and ₹200 principal/);
+  assert.match(ask('how much collected last month').text, /₹50 last month/);
+  assert.match(ask('how much money given this month').text, /₹5,000 this month in 1 loan/);
+  assert.match(ask('Who owes the most?').text, /^Sita owes the most: ₹5,000\.50/);
+  assert.match(ask('interest earned').text, /received\): ₹70\. .*₹60\.50/);
+});
+test('calculator', () => {
+  for (const [q, a] of [['Interest on 50000 at 2% for 3 months', '₹3,000, so ₹53,000'], ['2% per month on ₹1,00,000 for 1 year', '₹24,000, so'], ['interest for 1 lakh at 12 percent per year for 6 months', '₹6,000, so'],
+    ['10k at 0.1% per day for 10 days', '₹100, so'], ['rs 5000 3% 1 month', '₹150, so']]) assert.ok(ask(q).text.includes(a), `${q}: ${ask(q).text}`);
+});
+test('anything else', () => {
+  for (const q of ['', 'hello', 'xyz weather', '<b>x</b>', '%%%', 'due on 31/02/2027', '9'.repeat(400), 'interest at 5%']) assert.equal(typeof ask(q).text, 'string', q);
+  assert.ok(ask('what is the weather').suggestions.length);
+  assert.match(answer('who is late', [], today).text, /no loans yet/);
+  assert.match(answer('Interest on 1000 at 1% for 1 month', [], today).text, /₹10,/);
+});

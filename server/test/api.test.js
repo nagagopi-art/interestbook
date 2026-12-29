@@ -290,6 +290,17 @@ async function apiTest(t, newDb) {
     assert.equal((await call(m, u, b)).status, 404, `${m} ${u} does not exist`);
   assert.ok(!JSON.stringify((await call('GET', '/me')).body).includes('staff'));
 
+  // The assistant answers only from the account's own loans.
+  const ask = async (question) => (await call('POST', '/chat', { question })).body;
+  token = staffToken;
+  assert.match((await ask('how much does staff person owe')).text, /^Staff person: ₹/);
+  assert.match((await ask('how much is left to collect')).text, /on 1 open loan\./);
+  assert.equal((await call('POST', '/chat', { question: '' })).status, 400);
+  assert.equal((await call('POST', '/chat', { question: 'x'.repeat(301) })).status, 400);
+  assert.equal((await call('POST', '/chat', { question: 'hi' }, { Authorization: '' })).status, 401);
+  token = firstToken;
+  assert.ok(!/staff person/i.test(JSON.stringify([await ask('how much does staff person owe'), await ask('who owes the most')])));
+
   // Devices: at most 5 per account, linked with a password or a code.
   const phone = 'Mozilla/5.0 (Linux; Android 15; Pixel 7 Build/AP3A.1; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0 Mobile Safari/537.36';
   const windows = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';

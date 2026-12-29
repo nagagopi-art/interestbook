@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { randomInt } from 'node:crypto';
 import { computeLoan } from './interest.js';
 import { validAadhaar, validPan } from './proofs.js';
+import { answer } from './chat.js';
 import { hashPassword, checkPassword, createSession, sessionUser, endSession, listDevices, removeDevice, deviceName, MAX_DEVICES } from './auth.js';
 
 class HttpError extends Error {
@@ -103,7 +104,7 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', signu
     };
   }
 
-  async function listLoans(me, borrowerId) {
+  async function listLoans(me, borrowerId, { withPayments = false } = {}) {
     const loans = borrowerId
       ? await db.all(`${LOAN_SQL} WHERE b.account_id = ? AND l.borrower_id = ?`, me, borrowerId)
       : await db.all(`${LOAN_SQL} WHERE b.account_id = ?`, me);
@@ -113,7 +114,7 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', signu
       .sort((a, b) => (a.start_date < b.start_date ? 1 : a.start_date > b.start_date ? -1 : b.id - a.id))
       .map((l) => {
         const { payments, ...rest } = present(l, byLoan.get(l.id) ?? []);
-        return rest;
+        return withPayments ? { ...rest, payments } : rest;
       });
   }
 
@@ -344,6 +345,9 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', signu
   });
 
   // ---------- data ----------
+  app.post('/api/chat', async (req, res) =>
+    res.json(answer(text(req.body.question, 'question', { required: true, max: 300 }), await listLoans(req.user.id, null, { withPayments: true }), today())));
+
   app.get('/api/dashboard', async (req, res) => {
     const loans = await listLoans(req.user.id);
     const sum = (key) => Math.round(loans.reduce((s, l) => s + l[key] * 100, 0)) / 100;
