@@ -8,7 +8,7 @@ if (IN_APP && localStorage.server) {
   localStorage.removeItem('server');
 }
 
-const VERSION = '1.5';
+const VERSION = '1.6';
 
 const store = {
   get token() { return localStorage.token || ''; },
@@ -135,13 +135,14 @@ async function loginPage() {
     <div class="brand"><img src="icon.svg" alt=""><h2>Interest Book</h2><div class="soft">Loans, interest and payments in one place</div></div>
     <form class="card">
       <h2 style="margin-top:0">${needsSetup ? 'Create your account' : 'Log in'}</h2>
-      ${needsSetup ? '<p class="soft">This is the owner account. It can add more logins later.</p>' : ''}
+      ${needsSetup ? '<p class="soft">This is the owner account, which looks after the server.</p>' : ''}
       <div class="err"></div>
       <label>Username<input name="username" autocomplete="username" autocapitalize="off" required></label>
       <label>Password<input name="password" type="password" minlength="${needsSetup ? 8 : 1}" autocomplete="${needsSetup ? 'new-password' : 'current-password'}" required></label>
       ${needsSetup && needsSetupCode ? '<label>Setup code (the SETUP_CODE you chose for the server)<input name="setupCode" type="password" autocomplete="off" autocapitalize="off" required></label>' : ''}
       <button type="submit">${needsSetup ? 'Create account' : 'Log in'}</button>
     </form>
+    ${needsSetup ? '' : '<a class="btn plain" href="#/signup">Create account</a>'}
     ${!needsSetup && canReset ? '<a class="btn plain" href="#/forgot">Forgot password?</a>' : ''}`);
   onSubmit($('form'), async (f) => {
     localStorage.token = (await api(needsSetup ? '/setup' : '/login', 'POST', f)).token;
@@ -149,10 +150,26 @@ async function loginPage() {
   });
 }
 
+function signupPage() {
+  show('Create account', `
+    <form class="card">
+      <p class="soft">You get your own private book of loans. Other users cannot see it. The app's owner can reset passwords and keeps backups of all data.</p>
+      <div class="err"></div>
+      <label>Username<input name="username" autocomplete="username" autocapitalize="off" required></label>
+      <label>Password (at least 8 characters)<input name="password" type="password" minlength="8" autocomplete="new-password" required></label>
+      <button type="submit">Create account</button>
+    </form>`, { back: '#/' });
+  onSubmit($('form'), async (f) => {
+    localStorage.token = (await api('/signup', 'POST', f)).token;
+    toast('Account created');
+    leave('#/');
+  });
+}
+
 function forgotPage() {
   show('Forgot password', `
     <form class="card">
-      <p class="soft">You need the server's setup code. The owner has it. If you are not the owner, you can also ask the owner to set a new password for you.</p>
+      <p class="soft">Ask the app's owner to set a new password for you. If you are the owner, use the server's setup code here.</p>
       <div class="err"></div>
       <label>Username<input name="username" autocomplete="username" autocapitalize="off" required></label>
       <label>Setup code<input name="setupCode" type="password" autocomplete="off" autocapitalize="off" required></label>
@@ -562,11 +579,12 @@ async function settingsPage() {
       <h2>Account</h2>
       <div class="list menu">
         <a href="#/password">Change password</a>
-        ${me.isOwner ? `<a href="#/logins">Logins (${me.logins.length} of ${me.maxLogins})</a>` : ''}
+        ${me.isOwner ? `<a href="#/logins">All accounts (${me.logins.length})</a>` : ''}
         ${IN_APP ? '' : '<button id="csv">Download all loans (Excel / CSV)</button>'}
-        ${!IN_APP && me.isOwner ? '<button id="backup">Download full backup (all logins)</button>' : ''}
+        ${!IN_APP && me.isOwner ? '<button id="backup">Download full backup (all accounts)</button>' : ''}
       </div>
       <button class="danger" id="out" style="margin-top:20px">Log out</button>
+      ${me.isOwner ? '' : '<p style="text-align:center;margin-top:16px"><a class="soft" href="#/delete">Delete my account</a></p>'}
       <p class="soft" style="text-align:center;margin-top:16px">Interest Book ${VERSION}</p>`);
     onClick('[data-theme-choice]', (b) => {
       const v = b.dataset.themeChoice;
@@ -637,42 +655,59 @@ async function passwordPage() {
 
 async function loginsPage() {
   const me = await api('/me');
-  return () => show('Logins', `
-    <p class="soft">Each login has its own separate loans and people. ${me.logins.length} of ${me.maxLogins} used.</p>
+  return () => show('All accounts', `
+    <p class="soft">People create their own accounts on the login page. Each has its own separate loans. Tap one to reset its password or delete it.</p>
     <div class="list">${me.logins.map((l) => {
       const row = `<span class="l"><b>${esc(l.name || l.username)}</b><span class="soft">${l.name ? esc(l.username) + ' · ' : ''}${l.loans} ${l.loans === 1 ? 'loan' : 'loans'}</span></span>
         <span class="r soft">${l.id === 1 ? 'Owner' : 'Manage'}</span>`;
       return l.id === 1 ? `<div>${row}</div>` : `<a href="#/login/${l.id}">${row}</a>`;
-    }).join('')}</div>
-    ${me.logins.length < me.maxLogins ? '<a class="btn" style="margin-top:12px" href="#/login/new">Add login</a>' : ''}`, { back: '#/settings' });
+    }).join('')}</div>`, { back: '#/settings' });
 }
 
-// Owner only: add a login, or manage one.
+// Owner only: look after one account.
 async function loginAdminPage(id) {
-  const adding = id === 'new';
-  const l = adding ? null : (await api('/me')).logins.find((x) => x.id === Number(id) && x.id !== 1);
-  if (!adding && !l) throw new Error('Login not found');
+  const l = (await api('/me')).logins.find((x) => x.id === Number(id) && x.id !== 1);
+  if (!l) throw new Error('Account not found');
   return () => {
-    show(adding ? 'Add login' : l.username, `
+    show(l.username, `
       <form class="card">
-        <p class="soft">${adding ? 'This person gets an empty book of their own. Tell them the username and password.' : 'Set a new password if this person forgot it. They are logged out everywhere.'}</p>
+        <p class="soft">Set a new password if this person forgot it. They are logged out everywhere. First make sure it is really them asking.</p>
         <div class="err"></div>
-        ${adding ? '<label>Username<input name="username" maxlength="50" autocomplete="off" autocapitalize="off" required></label>' : ''}
-        ${newPassword(adding ? 'Password (at least 8 characters)' : 'New password (at least 8 characters)')}
-        <button type="submit">${adding ? 'Add login' : 'Set new password'}</button>
+        ${newPassword('New password (at least 8 characters)')}
+        <button type="submit">Set new password</button>
       </form>
-      ${adding ? '' : '<button class="danger" id="del">Delete login</button>'}`, { back: '#/logins' });
-    onSubmit($('form'), async ({ username, newPassword: pass }) => {
-      if (adding) await api('/logins', 'POST', { username, password: pass });
-      else await api(`/logins/${l.id}/password`, 'PUT', { newPassword: pass });
-      toast(adding ? 'Login added' : 'Password changed');
+      <button class="danger" id="del">Delete account</button>`, { back: '#/logins' });
+    onSubmit($('form'), async (f) => {
+      await api(`/logins/${l.id}/password`, 'PUT', f);
+      toast('Password changed');
       leave('#/logins');
     });
     onClick('#del', async () => {
-      if (!confirm(`Delete the login ${l.username} and everything in it: ${l.loans} ${l.loans === 1 ? 'loan' : 'loans'}, people and ID proofs? This cannot be undone.`)) return;
+      if (!confirm(`Delete the account ${l.username} and everything in it: ${loanCount(l.loans)}, people and ID proofs? This cannot be undone.`)) return;
       await api(`/logins/${l.id}?loans=${l.loans}`, 'DELETE');
-      toast('Login deleted');
+      toast('Account deleted');
       leave('#/logins');
+    });
+  };
+}
+const loanCount = (n) => `${n} ${n === 1 ? 'loan' : 'loans'}`;
+
+async function deletePage() {
+  const loans = (await api('/loans')).length;
+  return () => {
+    show('Delete my account', `
+      <form class="card">
+        <p>This deletes your account and everything in it: <b>${loanCount(loans)}</b>, people and ID proofs. It cannot be undone.</p>
+        <p class="soft">Backups the owner already made may still contain your data.</p>
+        <div class="err"></div>
+        <label>Your password<input name="password" type="password" autocomplete="current-password" required></label>
+        <button type="submit" class="danger">Delete my account</button>
+      </form>`, { back: '#/settings' });
+    onSubmit($('form'), async (f) => {
+      await api('/me/delete', 'POST', { ...f, loans });
+      localStorage.removeItem('token');
+      toast('Account deleted');
+      go('#/');
     });
   };
 }
@@ -685,7 +720,7 @@ const NAV = [
   ['#/people', 'People', '<circle cx="9" cy="8" r="4"/><path d="M2 20c0-4 3-6 7-6s7 2 7 6M16 4a4 4 0 010 8M18 14c3 1 4 3 4 6"/>'],
   ['#/settings', 'Profile', '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="10" r="3"/><path d="M6.5 19c1-3 3-4 5.5-4s4.5 1 5.5 4"/>'],
 ];
-const ROUTES = { '': homePage, loans: loansPage, loan: loanPage, pay: payPage, new: loanFormPage, edit: loanFormPage, people: peoplePage, person: personPage, proof: proofPage, settings: settingsPage, login: loginAdminPage, logins: loginsPage, profile: profilePage, password: passwordPage };
+const ROUTES = { '': homePage, loans: loansPage, loan: loanPage, pay: payPage, new: loanFormPage, edit: loanFormPage, people: peoplePage, person: personPage, proof: proofPage, settings: settingsPage, login: loginAdminPage, logins: loginsPage, profile: profilePage, password: passwordPage, delete: deletePage };
 
 let current = 0;
 async function render() {
@@ -695,7 +730,7 @@ async function render() {
   const nav = $('#nav');
   nav.hidden = true;
   try {
-    if (!store.token) return await (name === 'forgot' ? forgotPage() : loginPage());
+    if (!store.token) return await (name === 'forgot' ? forgotPage() : name === 'signup' ? signupPage() : loginPage());
     nav.innerHTML = NAV.map(([href, text, icon]) =>
       `<a href="${href}" ${href === `#/${name}` ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg>${text}</a>`).join('');
     nav.hidden = false;

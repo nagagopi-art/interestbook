@@ -61,17 +61,45 @@ async function upgradeTest(newDb, reopen) {
     assert.equal((await db.get('SELECT * FROM borrowers')).account_id, 1, 'old records belong to the owner');
   }
 }
+// Version 1.5 allowed only accounts 1 to 5; everything must survive removing that limit.
+async function limitTest(newDb, reopen) {
+  let db = await newDb();
+  await db.tx(async (q) => {
+    await q.exec(`DROP TABLE logins; DROP TABLE accounts;
+      CREATE TABLE accounts (id INTEGER PRIMARY KEY CHECK (id BETWEEN 1 AND 5), username TEXT NOT NULL, password TEXT NOT NULL,
+        full_name TEXT NOT NULL DEFAULT '', business TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '');
+      CREATE UNIQUE INDEX accounts_username ON accounts(LOWER(username));
+      CREATE TABLE logins (token_hash TEXT PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, expires_at BIGINT NOT NULL);
+      INSERT INTO accounts VALUES (1, 'me', 'h1', 'Me', 'Biz', '9'), (5, 'five', 'h5', '', '', '');
+      INSERT INTO logins VALUES ('abc', 1, 99), ('def', 5, 98);
+      INSERT INTO borrowers (account_id, name) VALUES (5, 'Kept');`);
+  });
+  const read = async () => JSON.stringify([await db.all('SELECT * FROM accounts WHERE id < 6 ORDER BY id'), await db.all('SELECT * FROM logins ORDER BY token_hash'), await db.all('SELECT * FROM borrowers')]);
+  const before = await read();
+  for (let i = 0; i < 2; i++) {
+    db = await reopen(db);
+    assert.equal(await read(), before);
+  }
+  await db.run("INSERT INTO accounts (id, username, password) VALUES (6, 'six', 'h6')");
+  await assert.rejects(db.run("INSERT INTO accounts (id, username, password) VALUES (7, 'SIX', 'h')"), 'names stay unique');
+  await db.run('DELETE FROM accounts WHERE id = 5');
+  assert.equal((await db.get('SELECT COUNT(*) AS n FROM logins')).n, 1, 'deleting an account still ends its logins');
+}
 test('upgrade on SQLite', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'ib-up-'));
   const file = join(dir, 'x.db');
   let last;
   await upgradeTest(async () => (last = await openDb({ file })), async (db) => { await db.close(); return (last = await openDb({ file })); });
   await last.close();
+  rmSync(file);
+  await limitTest(async () => (last = await openDb({ file })), async (db) => { await db.close(); return (last = await openDb({ file })); });
+  await last.close();
   rmSync(dir, { recursive: true, force: true });
 });
 test('upgrade on PostgreSQL', async (t) => {
   const start = await startPostgres(t);
   await upgradeTest(start, () => start.again());
+  await limitTest(start, () => start.again());
 });
 
 test('api on SQLite', (t) => apiTest(t, () => openDb({ file: ':memory:' })));
@@ -192,12 +220,30 @@ async function apiTest(t, newDb) {
   assert.equal((await call('GET', '/loans')).status, 200);
   assert.ok((await db.get('SELECT MAX(expires_at) AS e FROM logins')).e > Date.now() + 360 * 86400000, 'using the app renews the login');
 
-  // Several logins sharing the same loans.
+  // Anyone can create an account, and each has its own separate loans.
   const owner = token;
+  token = '';
+  const signUp = (username, password = 'password9') => call('POST', '/signup', { username, password });
+  assert.equal((await signUp('Raju')).status, 400, 'name taken');
+  assert.equal((await signUp('guest', 'short')).status, 400);
+  assert.equal((await signUp('')).status, 400);
+  token = (await signUp('guest')).body.token;
+  assert.deepEqual((await call('GET', '/loans')).body, [], 'starts empty');
+  assert.equal((await call('GET', '/backup')).status, 403);
+  assert.equal((await call('POST', '/loans', { principal: 5, rateType: 'fixed', fixedInterest: 1, startDate: '2026-03-01', borrower: { name: 'Guest person' } })).status, 201);
+  assert.equal((await call('POST', '/me/delete', { password: 'wrong', loans: 1 })).status, 400);
+  assert.equal((await call('POST', '/me/delete', { password: 'password9', loans: 0 })).status, 409, 'must know what is lost');
+  assert.equal((await call('POST', '/me/delete', { password: 'password9', loans: 1 })).status, 200);
+  assert.equal((await call('GET', '/loans')).status, 401, 'account is gone');
+  assert.equal((await db.get("SELECT COUNT(*) AS n FROM borrowers WHERE name = 'Guest person'")).n, 0);
+  token = owner;
+  assert.equal((await call('POST', '/me/delete', { password: 'password1', loans: 9 })).status, 403);
   assert.deepEqual((await call('GET', '/me')).body.logins, [{ id: 1, username: 'raju', name: '', loans: 9 }]);
-  assert.equal((await call('POST', '/logins', { username: 'RAJU', password: 'password9' })).status, 400, 'name taken');
-  const made = await Promise.all(['a', 'b', 'c', 'd', 'e', 'f'].map((n) => call('POST', '/logins', { username: `staff-${n}`, password: 'password9' })));
-  assert.deepEqual(made.map((m) => m.status).sort(), [201, 201, 201, 201, 400, 400], 'at most 5 logins');
+  const made = await Promise.all(['a', 'b', 'c', 'd', 'e', 'f'].map((n) => signUp(`staff-${n}`)));
+  assert.deepEqual(made.map((m) => m.status), Array(6).fill(201), 'more than 5 accounts, made at the same time');
+  const more = [];
+  for (let i = 0; i < 4; i++) more.push((await signUp(`more-${i}`)).status);
+  assert.deepEqual(more, [201, 201, 201, 429], 'at most 10 an hour from one place');
   const staff = (await call('GET', '/me')).body.logins[1];
   token = (await call('POST', '/login', { username: staff.username, password: 'password9' })).body.token;
   const staffToken = token;
@@ -228,8 +274,8 @@ async function apiTest(t, newDb) {
   assert.ok(!(await call('GET', '/loans')).body.some((x) => x.borrowerName === 'Staff person'), 'the owner sees only their own list');
   token = staffToken;
   assert.equal((await call('PUT', '/me', { fullName: ' Ravi K ' })).status, 200);
-  assert.deepEqual((await call('GET', '/me')).body, { username: staff.username, fullName: 'Ravi K', business: '', phone: '', isOwner: false, maxLogins: 5, logins: [] });
-  for (const [m, p2, b] of [['POST', '/logins', { username: 'x', password: 'password9' }], ['DELETE', '/logins/3'], ['PUT', '/logins/3/password', { newPassword: 'password9' }], ['GET', '/backup']])
+  assert.deepEqual((await call('GET', '/me')).body, { username: staff.username, fullName: 'Ravi K', business: '', phone: '', isOwner: false, logins: [] });
+  for (const [m, p2, b] of [['DELETE', '/logins/3'], ['PUT', '/logins/3/password', { newPassword: 'password9' }], ['GET', '/backup']])
     assert.equal((await call(m, p2, b)).status, 403, `${m} ${p2} is for the owner`);
   token = owner;
   assert.equal((await call('DELETE', '/logins/1')).status, 404, 'the owner cannot be deleted');

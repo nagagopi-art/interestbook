@@ -33,11 +33,12 @@ Copy `InterestBook.apk` to the phone, open it and log in. Allow installing from 
 
 To use a server running on this PC instead, open its address in the phone's browser on the same Wi-Fi.
 
-## Logins
+## Accounts
 
-- There can be 5 logins: the owner and 4 more. Each has its own separate people, loans and payments.
-- The owner adds them in **Profile > Logins**, and can also set a new password or delete a login there. Deleting a login deletes its loans.
-- **Forgot password?** on the login page asks for the server's `SETUP_CODE`. Keep that code private: it can reset any login.
+- The first account is the owner. After that, anyone can tap **Create account** on the login page. Each account has its own separate people, loans and payments.
+- The owner sees the list of accounts in **Profile > All accounts**, and can set a new password there when someone forgets it, or delete an account with its loans.
+- **Forgot password?** on the login page uses the server's `SETUP_CODE`. Keep that code private: it can reset any account.
+- One internet connection can create at most 10 accounts an hour.
 
 ## iPhone, Windows and Mac
 
@@ -72,11 +73,11 @@ Settings (environment variables): `PORT` (4000), `HOST` (`0.0.0.0`), `DB_FILE` (
 
 ## Backup
 
-In a browser on the computer, log in as the owner and use **Profile > Download full backup**. It contains the data of all logins. Or stop the server and copy `server/data/interest.db`. That one file is all the data, including ID photos, so keep copies private. To restore it, stop the server and put it back as `server/data/interest.db`.
+In a browser on the computer, log in as the owner and use **Profile > Download full backup**. It contains the data of all accounts. Or stop the server and copy `server/data/interest.db`. That one file is all the data, including ID photos, so keep copies private. To restore it, stop the server and put it back as `server/data/interest.db`.
 
 ## Other tasks
 
-- Forgot the password on a server without a setup code: in `server/`, run `npm run reset-password -- "new password"`. Add a username at the end for a login other than the owner.
+- Forgot the password on a server without a setup code: in `server/`, run `npm run reset-password -- "new password"`. Add a username at the end for an account other than the owner.
 - Run the tests: in `server/`, run `npm test`.
 - Rebuild the APK: in `mobile/`, run `npm install` once, then `powershell -ExecutionPolicy Bypass -File build-apk.ps1`. For an update, first raise `versionCode` in `mobile/android/app/build.gradle`.
 - Keep `mobile/android/interest-book.jks` and `mobile/android/keystore.properties` safe and private. Without them, a new APK cannot update the installed app.

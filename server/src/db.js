@@ -7,7 +7,7 @@ import { dirname } from 'node:path';
 
 const schema = (t) => `
   CREATE TABLE IF NOT EXISTS accounts (
-    id INTEGER PRIMARY KEY CHECK (id BETWEEN 1 AND 5),   -- 1 is the owner; at most 5 logins
+    id INTEGER PRIMARY KEY,                  -- 1 is the owner, who looks after the server
     username TEXT NOT NULL,
     password TEXT NOT NULL,
     full_name TEXT NOT NULL DEFAULT '',
@@ -67,6 +67,8 @@ const schema = (t) => `
     verified_on TEXT
   );`;
 
+const SQLITE_SCHEMA = schema({ id: 'INTEGER PRIMARY KEY', blob: 'BLOB' });
+
 export async function openDb({ file, url }) {
   const db = await (url ? openPostgres(url) : openSqlite(file));
   await db.tx((q) => upgrade(q, db.kind));
@@ -81,6 +83,15 @@ async function upgrade(q, kind) {
   if (!columns.some((c) => c.name === 'account_id')) await q.run('ALTER TABLE borrowers ADD COLUMN account_id INTEGER NOT NULL DEFAULT 1');
   await q.run('CREATE INDEX IF NOT EXISTS borrowers_account ON borrowers(account_id)');
 
+  // For a short time there could be only 5 accounts.
+  if (kind === 'postgres') await q.run('ALTER TABLE accounts DROP CONSTRAINT IF EXISTS accounts_id_check');
+  else if ((await q.get("SELECT sql FROM sqlite_master WHERE name = 'accounts'")).sql.includes('BETWEEN 1 AND 5')) {
+    const logins = await q.all('SELECT token_hash, account_id, expires_at FROM logins');
+    await q.exec('DROP TABLE logins; DROP INDEX accounts_username; ALTER TABLE accounts RENAME TO accounts_old;' + SQLITE_SCHEMA);
+    await q.exec('INSERT INTO accounts SELECT * FROM accounts_old; DROP TABLE accounts_old;');
+    for (const l of logins) await q.run('INSERT INTO logins (token_hash, account_id, expires_at) VALUES (?, ?, ?)', ...Object.values(l));
+  }
+
   const old = await q.get(kind === 'postgres' ? "SELECT to_regclass('public.users') AS name" : "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'users'");
   if (!old?.name) return;
   await q.run('INSERT INTO accounts (id, username, password) SELECT id, username, password FROM users WHERE NOT EXISTS (SELECT 1 FROM accounts)');
@@ -93,11 +104,12 @@ async function openSqlite(file) {
   const { DatabaseSync } = await import('node:sqlite');
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
   const raw = new DatabaseSync(file);
-  raw.exec('PRAGMA foreign_keys = ON;' + schema({ id: 'INTEGER PRIMARY KEY', blob: 'BLOB' }));
+  raw.exec('PRAGMA foreign_keys = ON;' + SQLITE_SCHEMA);
   const q = {
     get: async (sql, ...p) => raw.prepare(sql).get(...p),
     all: async (sql, ...p) => raw.prepare(sql).all(...p),
     run: async (sql, ...p) => Number(raw.prepare(sql).run(...p).changes),
+    exec: async (sql) => raw.exec(sql),
   };
   // There is one connection, so everything else waits while a transaction is open.
   let queue = Promise.resolve();

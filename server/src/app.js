@@ -180,7 +180,6 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', now =
   app.use((req, _res, next) => { req.body ??= {}; next(); });
 
   // ---------- login ----------
-  const MAX_LOGINS = 5;
   const OWNER = 1;
   const findAccount = (username, q = db) => q.get('SELECT * FROM accounts WHERE LOWER(username) = LOWER(?)', String(username ?? '').trim());
   const hasOwner = async () => !!(await db.get('SELECT 1 AS x FROM accounts WHERE id = 1'));
@@ -240,6 +239,23 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', now =
     res.json({ token: await createSession(db, account.id) });
   });
 
+  // Anyone may create an account, which starts empty and sees only its own records.
+  let signups = [];
+  app.post('/api/signup', async (req, res) => {
+    if (!(await hasOwner())) throw new HttpError(403, 'The owner account must be created first');
+    signups = signups.filter((s) => s.time > Date.now() - 60 * 60000);
+    if (signups.filter((s) => s.ip === clientIp(req)).length >= 10) throw new HttpError(429, 'Too many new accounts from here. Try again in an hour.');
+    const username = usernameInput(req.body.username);
+    const hash = hashPassword(password(req.body.password));
+    const id = await db.tx(async (tx) => {
+      if (await findAccount(username, tx)) throw bad('This username is already used. Choose another one.');
+      const made = await tx.get('INSERT INTO accounts (id, username, password) SELECT MAX(id) + 1, ?, ? FROM accounts RETURNING id', username, hash);
+      return made.id;
+    });
+    signups.push({ ip: clientIp(req), time: Date.now() });
+    res.status(201).json({ token: await createSession(db, id) });
+  });
+
   // Forgot password: whoever knows the server's setup code may choose a new one.
   app.post('/api/forgot', async (req, res) => {
     if (!setupCode) throw bad('This server has no setup code. Use "npm run reset-password" on the server.');
@@ -274,7 +290,7 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', now =
     res.json({ token: await createSession(db, req.user.id) });
   });
 
-  // ---------- logins (each has its own separate loans) ----------
+  // ---------- accounts (each has its own separate loans) ----------
   const listAccounts = () => db.all(`SELECT a.id, a.username, a.full_name AS name,
     (SELECT COUNT(*) FROM loans l JOIN borrowers b ON b.id = l.borrower_id WHERE b.account_id = a.id) AS loans
     FROM accounts a ORDER BY a.id`);
@@ -291,36 +307,31 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', now =
   app.get('/api/me', async (req, res) => {
     const isOwner = req.user.id === OWNER;
     const p = await db.get('SELECT full_name, business, phone FROM accounts WHERE id = ?', req.user.id);
-    res.json({ username: req.user.username, fullName: p.full_name, business: p.business, phone: p.phone, isOwner, maxLogins: MAX_LOGINS, logins: isOwner ? await listAccounts() : [] });
-  });
-  app.post('/api/logins', ownerOnly, async (req, res) => {
-    const username = usernameInput(req.body.username);
-    const hash = hashPassword(password(req.body.password));
-    await db.tx(async (tx) => {
-      if (await findAccount(username, tx)) throw bad('This username is already used');
-      const used = (await tx.all('SELECT id FROM accounts')).map((a) => a.id);
-      const id = [2, 3, 4, 5].find((n) => !used.includes(n));
-      if (!id) throw bad(`You can have at most ${MAX_LOGINS} logins`);
-      await tx.run('INSERT INTO accounts (id, username, password) VALUES (?, ?, ?)', id, username, hash);
-    });
-    res.status(201).json(await listAccounts());
+    res.json({ username: req.user.username, fullName: p.full_name, business: p.business, phone: p.phone, isOwner, logins: isOwner ? await listAccounts() : [] });
   });
   app.put('/api/logins/:id/password', ownerOnly, async (req, res) => {
     const next = password(req.body.newPassword);
     await setPassword(await otherAccount(req), next);
     res.json({ ok: true });
   });
-  app.delete('/api/logins/:id', ownerOnly, async (req, res) => {
-    const id = await otherAccount(req);
-    await db.tx(async (tx) => {
+  // The caller must say how many loans will be lost, so records are never deleted by surprise.
+  const deleteAccount = (id, expectedLoans) =>
+    db.tx(async (tx) => {
       const people = 'SELECT id FROM borrowers WHERE account_id = ?';
       const loans = await tx.all(`SELECT id FROM loans WHERE borrower_id IN (${people})`, id);
-      // The caller must say how many loans will be lost, so records are never deleted by surprise.
-      if (loans.length !== toId(req.query.loans ?? 0)) throw new HttpError(409, `This login has ${loans.length} loans. Open this page again and retry.`);
+      if (loans.length !== expectedLoans) throw new HttpError(409, `This account has ${loans.length} loans. Open this page again and retry.`);
       await tx.run(`DELETE FROM loans WHERE borrower_id IN (${people})`, id);
       await tx.run('DELETE FROM borrowers WHERE account_id = ?', id);
       await tx.run('DELETE FROM accounts WHERE id = ?', id);
     });
+  app.delete('/api/logins/:id', ownerOnly, async (req, res) => {
+    await deleteAccount(await otherAccount(req), toId(req.query.loans ?? 0));
+    res.json({ ok: true });
+  });
+  app.post('/api/me/delete', async (req, res) => {
+    if (req.user.id === OWNER) throw new HttpError(403, 'The owner account cannot be deleted here');
+    if (!checkLogin(req, await findAccount(req.user.username), req.body.password)) throw bad('Password is wrong');
+    await deleteAccount(req.user.id, toId(req.body.loans));
     res.json({ ok: true });
   });
 
