@@ -46,6 +46,16 @@ To use a server running on this PC instead, open its address in the phone's brow
 
 The home page has a chat for questions such as "Who has to pay this week?", "How much does Ravi owe?" or "Interest on 50000 at 2% for 3 months". It is built into the server (`server/src/chat.js`), understands common questions in English, and answers only from the account's own records. Nothing goes to an outside AI service.
 
+It answers in the language chosen in **Profile > Language**, and understands common questions in English, Telugu and Hindi.
+
+## Several loans for one person
+
+When a person who still owes money takes another loan, choose the same person in **New loan**. The Loans page then shows one total (old balance + new loan), with every loan's amount, date and time below it. **Add payment** on the person's page pays the oldest loan first. If the same person was saved twice, open the person and tap **Same person: join**.
+
+## Languages
+
+English, Telugu and Hindi: **Profile > Language**, separately on each device. The texts are in `server/public/lang.js`.
+
 ## iPhone, Windows and Mac
 
 These use the same app from the browser; there is nothing to download.

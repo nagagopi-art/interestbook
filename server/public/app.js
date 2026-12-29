@@ -1,4 +1,6 @@
 // Runs both in the browser (served by the Node server) and inside the Android app.
+import { LANGUAGES, LOCALE, translate } from './lang.js';
+
 const IN_APP = !!window.Capacitor?.isNativePlatform?.();
 
 const SERVER = IN_APP ? 'https://interest-book.onrender.com' : location.origin;
@@ -8,36 +10,69 @@ if (IN_APP && localStorage.server) {
   localStorage.removeItem('server');
 }
 
-const VERSION = '1.9';
+const VERSION = '2.0';
 
 const store = {
   get token() { return localStorage.token || ''; },
 };
 
 // ---------- helpers ----------
+// Texts are written in English and looked up in lang.js. Values put into HTML must be escaped by the caller.
+let lang = LANGUAGES[localStorage.lang] ? localStorage.lang : 'en';
+document.documentElement.lang = lang;
+const t = (key, values) => translate(lang, key, values);
+// Error messages come from the server in English; some contain a changing part.
+const FIELD_ERRORS = [[/^Enter a valid (.+)$/, 'Enter a valid value: {x}'], [/^Enter the (.+)$/, 'Fill in: {x}'], [/^The (.+) is too long$/, 'Too long: {x}'], [/^The (.+) cannot be in the future$/, 'Cannot be in the future: {x}'],
+  [/^Payments cannot be before the loan date \((.+)\)$/, 'Payments cannot be before the loan date ({x})'], [/^On (\S+) only (\S+) was due, but (\S+) was entered$/, 'On {x} only {y} was due, but {z} was entered'], [/^On (\S+) only (\S+) principal was remaining$/, 'On {x} only {y} principal was remaining']];
+function tError(message) {
+  if (lang === 'en') return message;
+  for (const [pattern, key] of FIELD_ERRORS) {
+    const m = pattern.exec(message);
+    if (m && t(message) === message) return t(key, { x: t(m[1]), y: m[2], z: m[3] });
+  }
+  return t(message);
+}
+// Translates the fixed texts of a freshly drawn part of the page. People's own data is marked translate="no".
+function localize(root) {
+  if (lang === 'en') return;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let n; (n = walker.nextNode());) {
+    const key = n.data.trim();
+    if (key && !n.parentElement.closest('[translate=no], textarea')) n.data = n.data.replace(key, () => t(key));
+  }
+  for (const el of root.querySelectorAll('[placeholder], [aria-label], [alt]'))
+    for (const a of ['placeholder', 'aria-label', 'alt']) if (el.getAttribute(a)) el.setAttribute(a, t(el.getAttribute(a)));
+}
+
 const $ = (s, root = document) => root.querySelector(s);
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const inr = (n) => '₹' + Number(n).toLocaleString('en-IN', { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 });
-const day = (iso) => iso ? new Date(iso + 'T00:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '—';
-const days = (n) => `${n} ${n === 1 ? 'day' : 'days'}`;
+const day = (iso) => iso ? new Date(iso + 'T00:00:00').toLocaleDateString(LOCALE[lang], { day: 'numeric', month: 'short', year: 'numeric' }) : '—';
+const clock = (hhmm) => new Date(`2000-01-01T${hhmm}`).toLocaleTimeString(LOCALE[lang], { hour: 'numeric', minute: '2-digit' });
+const moment = (date, time) => day(date) + (time ? `, ${clock(time)}` : '');
+const timeNow = () => { const d = new Date(); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+const days = (n) => t(n === 1 ? '{n} day' : '{n} days', { n });
+const loanCount = (n) => t(n === 1 ? '{n} loan' : '{n} loans', { n });
+const split = (l) => t('{p} principal + {i} interest', { p: inr(l.principalDue), i: inr(l.interestDue) });
 const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
-const PER = { daily: 'day', monthly: 'month', yearly: 'year' };
-const rateText = (l) => (l.rateType === 'fixed' ? `Fixed ${inr(l.fixedInterest)}` : `${l.rate}% per ${PER[l.rateType]}`);
+const RATE = { daily: '{rate}% per day', monthly: '{rate}% per month', yearly: '{rate}% per year' };
+const rateText = (l) => (l.rateType === 'fixed' ? t('Fixed {x}', { x: inr(l.fixedInterest) }) : t(RATE[l.rateType], { rate: l.rate }));
 const STATUS = { active: 'Active', overdue: 'Overdue', closed: 'Closed' };
 const KIND = { payment: 'Payment', principal: 'Principal only', discount: 'Discount' };
 
 let toastTimer;
 function toast(msg, ms = 2500) {
-  $('#toast').textContent = msg;
+  $('#toast').textContent = t(msg);
   $('#toast').classList.add('on');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => $('#toast').classList.remove('on'), ms);
 }
 
+const WAKING = 'The server is waking up. This can take a minute…';
 async function request(path, { method = 'GET', body, seconds = 100 } = {}) {
   let res;
   // A free online server sleeps when unused and needs about a minute to start.
-  const slow = setTimeout(() => toast('The server is waking up. This can take a minute…', 90000), 4000);
+  const slow = setTimeout(() => toast(WAKING, 90000), 4000);
   try {
     res = await fetch(`${SERVER}/api${path}`, {
       method,
@@ -49,7 +84,7 @@ async function request(path, { method = 'GET', body, seconds = 100 } = {}) {
     throw new Error('Cannot reach the server. Check your internet connection and try again.');
   } finally {
     clearTimeout(slow);
-    if ($('#toast').textContent.startsWith('The server is waking')) $('#toast').classList.remove('on');
+    if ($('#toast').textContent === t(WAKING)) $('#toast').classList.remove('on');
   }
   return res;
 }
@@ -69,9 +104,12 @@ const go = (hash) => { if (location.hash === hash) render(); else location.hash 
 let previous = '';
 const leave = (hash) => { if (previous === hash) history.back(); else location.replace(hash); };
 
-function show(title, html, { back, action = '' } = {}) {
-  $('#top').innerHTML = `<div class="bar">${back ? `<a href="${back}" aria-label="Back">←</a>` : ''}<h1>${esc(title)}</h1>${action}</div>`;
+// `own` means the title is the user's own data, so it is not translated.
+function show(title, html, { back, action = '', own = false } = {}) {
+  $('#top').innerHTML = `<div class="bar">${back ? `<a href="${back}" aria-label="Back">←</a>` : ''}<h1${own ? ' translate="no"' : ''}>${esc(title)}</h1>${action}</div>`;
   $('#page').innerHTML = html;
+  localize($('#top'));
+  localize($('#page'));
   document.querySelectorAll('#page input[type=password]').forEach(addEye);
   scrollTo(0, 0);
 }
@@ -88,7 +126,7 @@ function addEye(input) {
   eye.type = 'button';
   const draw = () => {
     const hidden = input.type === 'password';
-    eye.setAttribute('aria-label', hidden ? 'Show password' : 'Hide password');
+    eye.setAttribute('aria-label', t(hidden ? 'Show password' : 'Hide password'));
     eye.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${EYE}${hidden ? '' : '<path d="M3 3l18 18"/>'}</svg>`;
   };
   eye.onclick = () => { input.type = input.type === 'password' ? 'text' : 'password'; draw(); };
@@ -106,7 +144,7 @@ function onSubmit(form, handler) {
     try {
       await handler(Object.fromEntries(new FormData(form)));
     } catch (ex) {
-      err.textContent = ex.message;
+      err.textContent = tError(ex.message);
       err.scrollIntoView({ block: 'nearest' });
     } finally {
       btn.disabled = false;
@@ -115,16 +153,29 @@ function onSubmit(form, handler) {
 }
 const onClick = (selector, handler) => document.querySelectorAll(selector).forEach((el) =>
   el.addEventListener('click', async () => {
-    try { await handler(el); } catch (ex) { alert(ex.message); }
+    try { await handler(el); } catch (ex) { alert(tError(ex.message)); }
   }));
 
 const loanRow = (l) => `
   <a href="#/loan/${l.id}">
-    <span class="l"><b>${esc(l.borrowerName)}</b>
-      <span class="soft">${inr(l.principal)} · ${rateText(l)}<br>${day(l.startDate)} · ${days(l.days)}</span></span>
+    <span class="l"><b translate="no">${esc(l.borrowerName)}</b>
+      <span class="soft">${inr(l.principal)} · ${rateText(l)}<br>${moment(l.startDate, l.startTime)} · ${days(l.days)}</span></span>
     <span class="r"><b class="num">${inr(l.totalDue)}</b><span class="tag ${l.status}">${STATUS[l.status]}</span></span>
   </a>`;
 const loanList = (loans, empty) => (loans.length ? `<div class="list">${loans.map(loanRow).join('')}</div>` : `<div class="card soft">${empty}</div>`);
+// The loans page: someone with several loans gets one total, with every loan below it.
+function peopleList(loans, empty) {
+  const people = new Map();
+  for (const l of loans) people.set(l.borrowerId, [...(people.get(l.borrowerId) ?? []), l]);
+  return loans.length ? `<div class="list">${[...people.values()].map((ls) => (ls.length === 1 ? loanRow(ls[0]) : `
+    <a class="group" href="#/person/${ls[0].borrowerId}">
+      <span class="l"><b translate="no">${esc(ls[0].borrowerName)}</b><span class="soft">${loanCount(ls.length)}: ${ls.map((l) => inr(l.totalDue)).reverse().join(' + ')}</span></span>
+      <span class="r"><b class="num">${inr(sumOf(ls, 'totalDue'))}</b><span class="soft">Total remaining</span></span></a>
+    ${ls.map((l) => `<a class="sub" href="#/loan/${l.id}">
+      <span class="l"><b>${t('{x} given', { x: inr(l.principal) })}</b><span class="soft">${moment(l.startDate, l.startTime)}<br>${rateText(l)} · ${days(l.days)}</span></span>
+      <span class="r"><b class="num">${inr(l.totalDue)}</b><span class="tag ${l.status}">${STATUS[l.status]}</span></span></a>`).join('')}`)).join('')}</div>` : `<div class="card soft">${empty}</div>`;
+}
+const sumOf = (loans, key) => loans.reduce((s, l) => s + Math.round(l[key] * 100), 0) / 100;
 const lines = (rows) => `<dl>${rows.filter(Boolean).map(([k, v, cls = '']) => `<div class="${cls}"><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>`;
 
 // ---------- before login ----------
@@ -146,7 +197,7 @@ async function loginPage() {
   onSubmit($('form'), async (f) => {
     const login = (more) => api('/login', 'POST', { ...f, ...more });
     localStorage.token = (await login().catch((e) => {
-      if (!e.tooManyDevices || !confirm('This account is already logged in on 5 devices. Log out all of them and log in here?')) throw e;
+      if (!e.tooManyDevices || !confirm(t('This account is already logged in on 5 devices. Log out all of them and log in here?'))) throw e;
       return login({ logoutOthers: true });
     })).token;
     go('#/');
@@ -180,7 +231,7 @@ async function linkPage(code) {
   const link = async (value) => {
     const { token, username } = await api('/link', 'POST', { code: value });
     localStorage.token = token;
-    toast(`Logged in as ${username}`);
+    toast(t('Logged in as {name}', { name: username }));
     leave('#/');
   };
   show('Link this device', `
@@ -205,13 +256,13 @@ async function linkPage(code) {
     if (!video.isConnected) return stream.getTracks().forEach((t) => t.stop());
     video.srcObject = stream;
     await video.play();
-    $('#camState').textContent = 'Looking for the QR code…';
+    $('#camState').textContent = t('Looking for the QR code…');
   } catch {
     stream?.getTracks().forEach((t) => t.stop());
     if (video.isConnected) {
       video.hidden = true;
       video.style.display = 'none';
-      $('#camState').textContent = 'The camera cannot be used here. Allow the camera, or type the code below.';
+      $('#camState').textContent = t('The camera cannot be used here. Allow the camera, or type the code below.');
     }
     return;
   }
@@ -233,11 +284,11 @@ async function linkPage(code) {
     const found = /#\/link\/([A-Z0-9-]+)$/.exec(text ?? '')?.[1];
     if (!found) return;
     busy = true;
-    $('#camState').textContent = 'Linking…';
+    $('#camState').textContent = t('Linking…');
     try {
       await link(found);
     } catch (e) {
-      if ($('#camState')) $('#camState').textContent = e.message;
+      if ($('#camState')) $('#camState').textContent = tError(e.message);
       setTimeout(() => { busy = false; }, 3000);
     }
   }, 250);
@@ -246,7 +297,7 @@ async function linkPage(code) {
 function signupPage() {
   show('Create account', `
     <form class="card">
-      <p class="soft">You get your own private book of loans. Other users cannot see it. By creating an account you accept the <a href="${SERVER}/privacy" target="_blank" rel="noopener">privacy policy</a>.</p>
+      <p class="soft">You get your own private book of loans. Other users cannot see it. By creating an account you accept this: <a href="${SERVER}/privacy" target="_blank" rel="noopener">Privacy policy</a>.</p>
       <div class="err"></div>
       <label>Username<input name="username" autocomplete="username" autocapitalize="off" required></label>
       <label>Password (at least 8 characters)<input name="password" type="password" minlength="8" autocomplete="new-password" required></label>
@@ -283,13 +334,14 @@ const ASK = ['Who has to pay this week?', 'Who is late?', 'How much is left to c
 const chips = (list) => `<div class="chips">${list.map((q) => `<button type="button" class="chip" data-ask="${esc(q)}">${esc(q)}</button>`).join('')}</div>`;
 const askForm = `<form class="ask"><div class="err"></div><input name="question" maxlength="300" placeholder="Ask about your loans…" aria-label="Ask about your loans" autocomplete="off" required><button type="submit">Ask</button></form>`;
 let chat = { token: '', messages: [] }; // kept until the app closes, and never shown to another account
-function askNow(question) {
+// `sent` is the English text of a ready-made question, which the assistant surely understands.
+function askNow(question, sent = question) {
   if (chat.token !== store.token) chat = { token: store.token, messages: [] };
   const mine = chat;
   const reply = { wait: true };
   mine.messages.push({ mine: true, text: question }, reply);
   const redraw = () => { if (location.hash === '#/chat' && mine.token === store.token) render(); };
-  api('/chat', 'POST', { question }).then((r) => Object.assign(reply, r), (e) => { reply.text = e.message; }).finally(() => { reply.wait = false; redraw(); });
+  api('/chat', 'POST', { question: sent, lang }).then((r) => Object.assign(reply, r), (e) => { reply.text = tError(e.message); }).finally(() => { reply.wait = false; redraw(); });
   go('#/chat');
 }
 async function chatPage() {
@@ -299,33 +351,33 @@ async function chatPage() {
     show('Loan assistant', `
       <div class="chat" aria-live="polite">
         <div class="msg">Ask me about loans, return dates, payments and interest. I answer only from your own records.</div>
-        ${messages.map((m) => (m.mine ? `<div class="msg mine">${esc(m.text)}</div>` : `<div class="msg">${m.wait ? 'Checking your loans…' : esc(m.text)}
-          ${(m.items ?? []).map((i) => `<a href="${esc(i.href)}"><b>${esc(i.title)}</b><span class="soft">${esc(i.detail)}</span></a>`).join('')}
+        ${messages.map((m) => (m.mine ? `<div class="msg mine" translate="no">${esc(m.text)}</div>` : `<div class="msg">${m.wait ? 'Checking your loans…' : `<span translate="no">${esc(m.text)}</span>`}
+          ${(m.items ?? []).map((i) => `<a translate="no" href="${esc(i.href)}"><b>${esc(i.title)}</b><span class="soft">${esc(i.detail)}</span></a>`).join('')}
           ${m.suggestions ? chips(m.suggestions) : ''}</div>`)).join('')}
       </div>
       ${messages.length ? '' : chips(ASK)}
       ${askForm}`, { back: '#/' });
     onSubmit($('form'), async (f) => askNow(f.question));
-    onClick('[data-ask]', (b) => askNow(b.dataset.ask));
+    onClick('[data-ask]', (b) => askNow(t(b.dataset.ask), b.dataset.ask));
     if (messages.length) scrollTo(0, document.body.scrollHeight);
   };
 }
 
 async function homePage() {
-  const [{ totals: t, counts, overdue, recent }, me] = await Promise.all([api('/dashboard'), api('/me')]);
+  const [{ totals: sums, counts, overdue, recent }, me] = await Promise.all([api('/dashboard'), api('/me')]);
   return () => {
     show(me.business || 'Interest Book', `
-    ${me.fullName ? `<p class="soft">Welcome, ${esc(me.fullName)}</p>` : ''}
-    ${me.devices > 1 ? `<a class="card notice" href="#/devices">This account is logged in on ${me.devices} devices <span aria-hidden="true">›</span></a>` : ''}
+    ${me.fullName ? `<p class="soft">${t('Welcome, {name}', { name: esc(me.fullName) })}</p>` : ''}
+    ${me.devices > 1 ? `<a class="card notice" href="#/devices">${t('This account is logged in on {n} devices', { n: me.devices })} <span aria-hidden="true">›</span></a>` : ''}
     <div class="card hero">
       <div class="soft">Total still to collect</div>
-      <div class="big num">${inr(t.totalDue)}</div>
-      <div class="soft">${inr(t.principalDue)} principal + ${inr(t.interestDue)} interest</div>
+      <div class="big num">${inr(sums.totalDue)}</div>
+      <div class="soft">${split(sums)}</div>
     </div>
     <div class="tiles">
-      <div class="card"><span class="soft">Total given</span><b>${inr(t.principal)}</b></div>
-      <div class="card"><span class="soft">Total received</span><b>${inr(t.totalReceived)}</b></div>
-      <div class="card"><span class="soft">Interest earned</span><b class="good">${inr(t.interestReceived)}</b></div>
+      <div class="card"><span class="soft">Total given</span><b>${inr(sums.principal)}</b></div>
+      <div class="card"><span class="soft">Total received</span><b>${inr(sums.totalReceived)}</b></div>
+      <div class="card"><span class="soft">Interest earned</span><b class="good">${inr(sums.interestReceived)}</b></div>
       <div class="card"><span class="soft">Open loans</span><b>${counts.active + counts.overdue}</b></div>
     </div>
     <div class="card">
@@ -334,16 +386,16 @@ async function homePage() {
       ${chips(ASK)}
     </div>
     <div class="card">${lines([
-      ['Principal received', inr(t.principalReceived)],
-      ['Total interest so far', inr(t.interestTotal)],
-      t.discount > 0 && ['Discount given', inr(t.discount)],
+      ['Principal received', inr(sums.principalReceived)],
+      ['Total interest so far', inr(sums.interestTotal)],
+      sums.discount > 0 && ['Discount given', inr(sums.discount)],
       ['Closed loans', counts.closed],
     ])}</div>
-    ${overdue.length ? `<h2 class="bad">Past return date (${overdue.length})</h2>${loanList(overdue)}` : ''}
+    ${overdue.length ? `<h2 class="bad">${t('Past return date ({n})', { n: overdue.length })}</h2>${loanList(overdue)}` : ''}
     <h2>Latest loans</h2>
-    ${loanList(recent, 'No loans yet. Tap “New loan” to add the first one.')}`);
+    ${loanList(recent, 'No loans yet. Tap “New loan” to add the first one.')}`, { own: !!me.business });
     onSubmit($('form'), async (f) => askNow(f.question));
-    onClick('[data-ask]', (b) => askNow(b.dataset.ask));
+    onClick('[data-ask]', (b) => askNow(t(b.dataset.ask), b.dataset.ask));
   };
 }
 
@@ -355,12 +407,13 @@ async function loansPage(_id, params) {
   const names = { open: 'Open', overdue: 'Overdue', closed: 'Closed', all: 'All' };
   return () => {
     show('Loans', `
-      <div class="tabs">${Object.entries(names).map(([k, n]) => `<a href="#/loans?status=${k}" ${k === status ? 'aria-current="true"' : ''}>${n} (${all.filter(match[k]).length})</a>`).join('')}</div>
+      <div class="tabs">${Object.entries(names).map(([k, n]) => `<a href="#/loans?status=${k}" ${k === status ? 'aria-current="true"' : ''}>${t(n)} (${all.filter(match[k]).length})</a>`).join('')}</div>
       <input type="search" id="q" placeholder="Search name or phone" aria-label="Search name or phone" style="margin-bottom:12px">
       <div id="results"></div>`);
     const draw = () => {
       const q = $('#q').value.trim().toLowerCase();
-      $('#results').innerHTML = loanList(loans.filter((l) => `${l.borrowerName} ${l.borrowerPhone}`.toLowerCase().includes(q)), 'No loans here.');
+      $('#results').innerHTML = peopleList(loans.filter((l) => `${l.borrowerName} ${l.borrowerPhone}`.toLowerCase().includes(q)), 'No loans here.');
+      localize($('#results'));
     };
     $('#q').addEventListener('input', draw);
     draw();
@@ -376,12 +429,13 @@ async function loanPage(id) {
         <span class="tag ${l.status}">${STATUS[l.status]}</span>
         <div class="soft" style="margin-top:8px">Total remaining</div>
         <div class="big num">${inr(l.totalDue)}</div>
-        <div class="soft">${inr(l.principalDue)} principal + ${inr(l.interestDue)} interest</div>
+        <div class="soft">${split(l)}</div>
       </div>
+      ${l.personOpenLoans > 1 ? `<a class="card notice" href="#/person/${l.borrowerId}"><span>${t('All {n} loans together: {x}', { n: l.personOpenLoans, x: inr(l.personDue) })}</span><span aria-hidden="true">›</span></a>` : ''}
       <div class="card">${lines([
         ['Amount given', inr(l.principal)],
         ['Interest', rateText(l)],
-        ['From', day(l.startDate)],
+        ['Given on', moment(l.startDate, l.startTime)],
         closed ? ['Returned fully on', day(l.closedOn)] : ['Till today', day(l.endDate)],
         ['Number of days', days(l.days)],
         ['Return by', day(l.dueDate)],
@@ -393,30 +447,30 @@ async function loanPage(id) {
         l.discount > 0 && ['Discount given', inr(l.discount)],
         ['Total received', inr(l.totalReceived), 'total'],
       ])}</div>
-      ${l.notes ? `<div class="card" style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(l.notes)}</div>` : ''}
+      ${l.notes ? `<div class="card" translate="no" style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(l.notes)}</div>` : ''}
       ${closed ? '' : `<a class="btn" href="#/pay/${l.id}">Add payment</a>`}
       <h2>Payments received</h2>
       ${l.payments.length ? `<div class="list">${l.payments.map((p) => `
         <div><span class="l"><b>${inr(p.amount)}</b>
-          <span class="soft">${day(p.date)}${p.kind === 'payment' ? '' : ' · ' + KIND[p.kind]}<br>
-          ${inr(p.toInterest)} interest, ${inr(p.toPrincipal)} principal<br>${inr(p.remaining)} remaining after this
-          ${p.notes ? `<br>${esc(p.notes)}` : ''}</span></span>
-          <button class="danger small" data-pay="${p.id}" data-text="${inr(p.amount)} on ${day(p.date)}">Delete</button></div>`).join('')}</div>`
+          <span class="soft">${moment(p.date, p.time)}${p.kind === 'payment' ? '' : ' · ' + t(KIND[p.kind])}<br>
+          ${t('{p} interest, {q} principal', { p: inr(p.toInterest), q: inr(p.toPrincipal) })}<br>${t('{x} remaining after this', { x: inr(p.remaining) })}
+          ${p.notes ? `<br><span translate="no">${esc(p.notes)}</span>` : ''}</span></span>
+          <button class="danger small" data-pay="${p.id}" data-text="${inr(p.amount)}, ${day(p.date)}">Delete</button></div>`).join('')}</div>`
         : '<div class="card soft">No payments yet.</div>'}
       <h2>More</h2>
       <div class="stack">
-        ${l.borrowerPhone ? `<a class="btn plain" href="tel:${esc(l.borrowerPhone.replace(/[^\d+]/g, ''))}">Call ${esc(l.borrowerPhone)}</a>` : ''}
+        ${l.borrowerPhone ? `<a class="btn plain" href="tel:${esc(l.borrowerPhone.replace(/[^\d+]/g, ''))}">${t('Call {phone}', { phone: esc(l.borrowerPhone) })}</a>` : ''}
         <a class="btn plain" href="#/person/${l.borrowerId}">ID proofs, phone check and all loans</a>
         <button class="danger" id="del">Delete loan</button>
-      </div>`, { back: '#/loans', action: `<a href="#/edit/${l.id}">Edit</a>` });
+      </div>`, { own: true, back: '#/loans', action: `<a href="#/edit/${l.id}">Edit</a>` });
     onClick('[data-pay]', async (b) => {
-      if (!confirm(`Delete the payment of ${b.dataset.text}?`)) return;
+      if (!confirm(t('Delete this payment? {x}', { x: b.dataset.text }))) return;
       await api(`/payments/${b.dataset.pay}`, 'DELETE');
       toast('Payment deleted');
       render();
     });
     onClick('#del', async () => {
-      if (!confirm(`Delete this ${inr(l.principal)} loan and all its payments? This cannot be undone.`)) return;
+      if (!confirm(t('Delete this {x} loan and all its payments? This cannot be undone.', { x: inr(l.principal) }))) return;
       await api(`/loans/${l.id}`, 'DELETE');
       toast('Loan deleted');
       leave('#/loans');
@@ -424,18 +478,26 @@ async function loanPage(id) {
   };
 }
 
-async function payPage(id) {
-  const l = await api(`/loans/${id}`);
+const payPage = (id) => paymentForm(id, false);
+const payAllPage = (id) => paymentForm(id, true);
+// `all`: one payment for all loans of a person; the server pays the oldest loan first.
+async function paymentForm(id, all) {
+  const path = all ? `/borrowers/${id}` : `/loans/${id}`;
+  const back = all ? `#/person/${id}` : `#/loan/${id}`;
+  const l = await api(path);
   return () => {
     show('Add payment', `
       <form>
-        <div class="card"><b>${esc(l.borrowerName)}</b><div class="soft" id="due" aria-live="polite"></div></div>
+        <div class="card"><b translate="no">${esc(all ? l.name : l.borrowerName)}</b>${all ? '<div class="soft">For all loans together. The oldest loan is paid first.</div>' : ''}<div class="soft" id="due" aria-live="polite"></div></div>
         <div class="card">
           <div class="err"></div>
-          <label>Date received<input type="date" name="date" value="${today()}" min="${l.startDate}" max="${today()}" required></label>
+          <div class="row">
+            <label>Date received<input type="date" name="date" value="${today()}" ${all ? '' : `min="${l.startDate}"`} max="${today()}" required></label>
+            <label>Time<input type="time" name="time" value="${timeNow()}"></label>
+          </div>
           <label>Amount (₹)<input name="amount" type="number" inputmode="decimal" min="0.01" step="0.01" required></label>
           <button type="button" class="plain small" id="full" style="margin:-4px 0 14px">Fill full amount</button>
-          <label>Type<select name="kind">
+          <label ${all ? 'hidden' : ''}>Type<select name="kind">
             <option value="payment">Payment (interest first, then principal)</option>
             <option value="principal">Principal only (interest stays pending)</option>
             <option value="discount">Discount (waived, no money received)</option>
@@ -443,7 +505,7 @@ async function payPage(id) {
           <label>Notes<input name="notes" maxlength="500" placeholder="Cash, UPI…"></label>
           <button type="submit">Save payment</button>
         </div>
-      </form>`, { back: `#/loan/${id}` });
+      </form>`, { back });
     const form = $('form');
     let due = null;
     const refresh = async () => {
@@ -451,12 +513,12 @@ async function payPage(id) {
       due = null;
       if (!date) return;
       try {
-        const at = await api(`/loans/${id}?asOf=${date}`);
+        const at = await api(`${path}?asOf=${date}`);
         if (form.date.value !== date) return;
         due = at;
-        $('#due').textContent = `Due on ${day(date)}: ${inr(at.totalDue)} (${inr(at.principalDue)} principal + ${inr(at.interestDue)} interest)`;
+        $('#due').textContent = t('Due on {d}: {x} ({split})', { d: day(date), x: inr(at.totalDue), split: split(at) });
       } catch (ex) {
-        $('#due').textContent = ex.message;
+        $('#due').textContent = tError(ex.message);
       }
     };
     form.date.addEventListener('change', refresh);
@@ -465,9 +527,9 @@ async function payPage(id) {
     });
     refresh();
     onSubmit(form, async (f) => {
-      const after = await api(`/loans/${id}/payments`, 'POST', f);
+      const after = await api(`${path}/payments`, 'POST', f);
       toast(after.status === 'closed' ? 'Saved. Loan fully closed.' : 'Payment saved');
-      leave(`#/loan/${id}`);
+      leave(back);
     });
   };
 }
@@ -482,14 +544,15 @@ async function loanFormPage(id, params) {
     show(editing ? 'Edit loan' : 'New loan', `
       <form class="card">
         <div class="err"></div>
-        ${editing ? `<p><b>${esc(l.borrowerName)}</b></p>` : `
+        ${editing ? `<p><b translate="no">${esc(l.borrowerName)}</b></p>` : `
           <label ${people.length ? '' : 'hidden'}>Person<select name="borrowerId">
-            ${opt('', '+ New person', chosen)}${people.map((p) => opt(p.id, esc(p.name + (p.phone ? ` (${p.phone})` : '')), chosen)).join('')}
+            ${opt('', '+ New person', chosen)}${people.map((p) => opt(p.id, esc(p.name + (p.phone ? ` (${p.phone})` : '')), chosen).replace('<option', '<option translate="no"')).join('')}
           </select></label>
           <div id="newPerson">
             <label>Name<input name="name" maxlength="100" autocomplete="off"></label>
             <label>Phone<input name="phone" type="tel" maxlength="30" autocomplete="off"></label>
           </div>`}
+        <p class="soft" id="balance" aria-live="polite"></p>
         <label>Amount given (₹)<input name="principal" type="number" inputmode="decimal" min="0.01" step="0.01" value="${l.principal ?? ''}" required></label>
         <div class="row">
           <label>Interest type<select name="rateType">
@@ -501,8 +564,9 @@ async function loanFormPage(id, params) {
         <p class="soft" id="hint" aria-live="polite"></p>
         <div class="row">
           <label>From date<input name="startDate" type="date" value="${l.startDate ?? today()}" max="${today()}" required></label>
-          <label>Return by (optional)<input name="dueDate" type="date" value="${l.dueDate ?? ''}"></label>
+          <label>Time<input name="startTime" type="time" value="${l.startTime ?? timeNow()}"></label>
         </div>
+        <label>Return by (optional)<input name="dueDate" type="date" value="${l.dueDate ?? ''}"></label>
         <label>Notes<textarea name="notes" rows="2" maxlength="500">${esc(l.notes)}</textarea></label>
         <button type="submit">${editing ? 'Save changes' : 'Save loan'}</button>
       </form>`, { back: editing ? `#/loan/${id}` : '#/' });
@@ -519,13 +583,19 @@ async function loanFormPage(id, params) {
         form.elements.name.required = isNew;
       }
       const amount = Number(form.principal.value);
+      const old = people.find((p) => p.id === Number(form.borrowerId?.value))?.totalDue;
+      $('#balance').textContent = old ? t(amount ? 'Old balance {x} + new loan {y} = {z}' : 'Old balance: {x}', { x: inr(old), y: inr(amount), z: inr(old + amount) }) : '';
       $('#hint').textContent = fixed
-        ? (amount && form.fixedInterest.value ? `Total to collect: ${inr(amount + Number(form.fixedInterest.value))}` : 'The same interest no matter how many days.')
-        : (amount && form.rate.value ? `Interest: ${inr(Math.round(amount * form.rate.value) / 100)} per ${PER[form.rateType.value]}` : '₹2 per ₹100 per month = 2% per month.');
+        ? (amount && form.fixedInterest.value ? t('Total to collect: {x}', { x: inr(amount + Number(form.fixedInterest.value)) }) : t('The same interest no matter how many days.'))
+        : (amount && form.rate.value ? t({ daily: 'Interest: {x} per day', monthly: 'Interest: {x} per month', yearly: 'Interest: {x} per year' }[form.rateType.value], { x: inr(Math.round(amount * form.rate.value) / 100) }) : t('₹2 per ₹100 per month = 2% per month.'));
     };
     form.addEventListener('input', update);
     update();
     onSubmit(form, async ({ name, phone, ...f }) => {
+      // The same name typed again is usually the same person, whose loans belong together.
+      const digits = (v) => String(v ?? '').replace(/\D/g, '').slice(-10);
+      const same = !editing && !f.borrowerId && people.find((p) => p.name.trim().toLowerCase() === name.trim().toLowerCase() && (!digits(phone) || !digits(p.phone) || digits(phone) === digits(p.phone)));
+      if (same && confirm(t('{name} is already saved, with {x} left to pay. Is it the same person? OK adds this loan to them.', { name: same.name, x: inr(same.totalDue) }))) f.borrowerId = String(same.id);
       const saved = editing ? await api(`/loans/${id}`, 'PUT', f) : await api('/loans', 'POST', { ...f, borrower: { name, phone } });
       toast(editing ? 'Changes saved' : 'Loan saved');
       leave(`#/loan/${saved.id}`);
@@ -536,7 +606,7 @@ async function loanFormPage(id, params) {
 async function peoplePage() {
   const people = await api('/borrowers');
   return () => show('People', people.length ? `<div class="list">${people.map((p) => `
-    <a href="#/person/${p.id}"><span class="l"><b>${esc(p.name)}</b><span class="soft">${esc(p.phone) || 'No phone'} · ${p.loanCount} ${p.loanCount === 1 ? 'loan' : 'loans'}</span></span>
+    <a href="#/person/${p.id}"><span class="l"><b translate="no">${esc(p.name)}</b><span class="soft">${esc(p.phone) || t('No phone')} · ${loanCount(p.loanCount)}</span></span>
     <span class="r"><b class="num">${inr(p.totalDue)}</b><span class="soft">remaining</span></span></a>`).join('')}</div>`
     : '<div class="card soft">People appear here after you add a loan.</div>');
 }
@@ -563,7 +633,7 @@ async function proofPage(id) {
   return () => {
     show('Add ID proof', `
       <form class="card">
-        <p><b>${esc(p.name)}</b></p>
+        <p><b translate="no">${esc(p.name)}</b></p>
         <div class="err"></div>
         <label>Proof<select name="type"><option value="aadhaar">Aadhaar</option><option value="pan">PAN</option><option value="other">Other</option></select></label>
         <label><span id="numLabel"></span><input name="number" autocomplete="off" autocapitalize="characters" maxlength="50"></label>
@@ -581,11 +651,11 @@ async function proofPage(id) {
     let photo = null;
     const update = () => {
       const type = form.type.value;
-      $('#numLabel').textContent = { aadhaar: 'Aadhaar number (12 digits)', pan: 'PAN number', other: 'Name or number of the proof' }[type];
-      $('#proofHint').textContent = {
+      $('#numLabel').textContent = t({ aadhaar: 'Aadhaar number (12 digits)', pan: 'PAN number', other: 'Name or number of the proof' }[type]);
+      $('#proofHint').textContent = t({
         aadhaar: 'The number is checked for typing mistakes and only its last 4 digits are kept. For the photo, a masked Aadhaar is safest.',
         pan: 'The number is checked for typing mistakes.', other: 'For example voter ID, driving licence or cheque.',
-      }[type];
+      }[type]);
     };
     form.type.addEventListener('change', update);
     update();
@@ -600,7 +670,7 @@ async function proofPage(id) {
           photo = await shrinkPhoto(file);
           $('#preview').src = photo;
           $('#preview').hidden = false;
-        } catch (ex) { alert(ex.message); }
+        } catch (ex) { alert(tError(ex.message)); }
       });
     }
     onSubmit(form, async (f) => {
@@ -614,16 +684,16 @@ async function proofPage(id) {
 const proofsHtml = (p) => `
   <h2>ID proofs</h2>
   ${p.proofs.length ? `<div class="list">${p.proofs.map((x) => `
-    <div style="flex-wrap:wrap"><span class="l"><b>${PROOF[x.type]}</b><span class="soft">${x.number ? (x.type === 'aadhaar' ? 'XXXX XXXX ' : '') + esc(x.number) + '<br>' : ''}Added ${day(x.addedOn)}</span></span>
+    <div style="flex-wrap:wrap"><span class="l"><b>${PROOF[x.type]}</b><span class="soft">${x.number ? (x.type === 'aadhaar' ? 'XXXX XXXX ' : '') + esc(x.number) + '<br>' : ''}${t('Added {d}', { d: day(x.addedOn) })}</span></span>
     <span style="display:flex;gap:8px">${x.hasPhoto ? `<button class="plain small" data-photo="${x.id}">View photo</button>` : ''}<button class="danger small" data-proof="${x.id}">Delete</button></span></div>`).join('')}</div>`
     : '<div class="card soft">No proofs yet.</div>'}
   <a class="btn plain" style="margin-top:10px" href="#/proof/${p.id}">Add Aadhaar, PAN or other proof</a>
   <h2>Phone check</h2>
   <div class="card">
     ${!p.phone ? '<span class="soft">Save a phone number below first.</span>'
-      : p.phoneVerifiedOn ? `<b class="good">${esc(p.phone)} verified</b><div class="soft">by SMS code on ${day(p.phoneVerifiedOn)}</div>`
+      : p.phoneVerifiedOn ? `<b class="good">${t('{phone} verified', { phone: esc(p.phone) })}</b><div class="soft">${t('by SMS code on {d}', { d: day(p.phoneVerifiedOn) })}</div>`
       : `<p>${esc(p.phone)} <span class="bad">not verified</span></p>
-        <p class="soft">Your SMS app opens with a code. Send it, then ask ${esc(p.name)} to read the code back to you.</p>
+        <p class="soft">${t('Your SMS app opens with a code. Send it, then ask {name} to read the code back to you.', { name: esc(p.name) })}</p>
         <button class="plain" id="sendCode">Send code by SMS</button>
         <form id="codeForm" style="margin-top:14px"><div class="err"></div>
           <label>Code<input name="code" inputmode="numeric" maxlength="6" autocomplete="off" required></label>
@@ -643,7 +713,7 @@ function wireProofs(p) {
     b.remove();
   });
   onClick('[data-proof]', async (b) => {
-    if (!confirm('Delete this proof?')) return;
+    if (!confirm(t('Delete this proof?'))) return;
     await api(`/proofs/${b.dataset.proof}`, 'DELETE');
     render();
   });
@@ -660,7 +730,8 @@ function wireProofs(p) {
 
 async function personPage(id) {
   const p = await api(`/borrowers/${id}`);
-  const sum = (k) => p.loans.reduce((s, l) => s + Math.round(l[k] * 100), 0) / 100;
+  const sum = (k) => sumOf(p.loans, k);
+  const open = p.loans.filter((l) => l.status !== 'closed');
   return () => {
     show(p.name, `
       <div class="card">${lines([
@@ -669,7 +740,12 @@ async function personPage(id) {
         ['Interest received', inr(sum('interestReceived'))],
         ['Total remaining', inr(sum('totalDue')), 'total'],
       ])}</div>
-      <a class="btn" href="#/new?person=${p.id}">New loan for ${esc(p.name)}</a>
+      ${p.sameName.map((o) => `<div class="card"><p>${t('Another person is saved with the name {name}{phone}. If it is the same person, join them to see one total.', { name: esc(p.name), phone: o.phone ? ` (${esc(o.phone)})` : '' })}</p><button class="plain" data-join="${o.id}">Same person: join</button></div>`).join('')}
+      ${open.length > 1 ? `<div class="card"><b>How the total is made</b>${lines([...open].reverse().map((l) => [`${moment(l.startDate, l.startTime)}<br><span class="soft">${t('{x} given', { x: inr(l.principal) })}</span>`, inr(l.totalDue)]).concat([['Total remaining', inr(sum('totalDue')), 'total']]))}</div>` : ''}
+      <div class="stack">
+        ${open.length ? `<a class="btn" href="#/payall/${p.id}">Add payment</a>` : ''}
+        <a class="btn ${open.length ? 'plain' : ''}" href="#/new?person=${p.id}">New loan for this person</a>
+      </div>
       <h2>Loans</h2>${loanList(p.loans, 'No loans.')}
       ${proofsHtml(p)}
       <h2>Details</h2>
@@ -680,7 +756,13 @@ async function personPage(id) {
         <label>Address<textarea name="address" rows="2" maxlength="500">${esc(p.address)}</textarea></label>
         <button type="submit" class="plain">Save details</button>
       </form>
-      ${p.loans.length ? '' : '<button class="danger" id="del">Delete person</button>'}`, { back: '#/people' });
+      ${p.loans.length ? '' : '<button class="danger" id="del">Delete person</button>'}`, { own: true, back: '#/people' });
+    onClick('[data-join]', async (b) => {
+      if (!confirm(t('Join the two entries for {name}? All loans and ID proofs come together. This cannot be undone.', { name: p.name }))) return;
+      await api(`/borrowers/${id}/join`, 'POST', { otherId: b.dataset.join });
+      toast('Joined');
+      render();
+    });
     wireProofs(p);
     onSubmit($('#details'), async (f) => {
       await api(`/borrowers/${id}`, 'PUT', f);
@@ -688,7 +770,7 @@ async function personPage(id) {
       render();
     });
     onClick('#del', async () => {
-      if (!confirm(`Delete ${p.name} and their ID proofs?`)) return;
+      if (!confirm(t('Delete {name} and their ID proofs?', { name: p.name }))) return;
       await api(`/borrowers/${id}`, 'DELETE');
       leave('#/people');
     });
@@ -706,16 +788,20 @@ async function settingsPage() {
     show('Profile', `
       <a class="card who" href="#/profile">
         <span class="avatar" aria-hidden="true">${esc(initials(me))}</span>
-        <span><b>${esc(me.fullName || me.username)}</b><span class="soft">${me.business ? esc(me.business) + '<br>' : ''}${me.fullName ? esc(me.username) : ''}</span></span>
+        <span translate="no"><b>${esc(me.fullName || me.username)}</b><span class="soft">${me.business ? esc(me.business) + '<br>' : ''}${me.fullName ? esc(me.username) : ''}</span></span>
         <span class="soft">Edit</span>
       </a>
       <h2>Theme</h2>
       <div class="segments" role="group" aria-label="Theme">
         ${[['', 'Automatic'], ['light', 'Light'], ['dark', 'Dark']].map(([v, n]) => `<button type="button" data-theme-choice="${v}" aria-pressed="${v === theme}">${n}</button>`).join('')}
       </div>
+      <h2>Language</h2>
+      <div class="segments" role="group" aria-label="Language">
+        ${Object.entries(LANGUAGES).map(([v, n]) => `<button type="button" translate="no" lang="${v}" data-lang="${v}" aria-pressed="${v === lang}">${n}</button>`).join('')}
+      </div>
       <h2>Account</h2>
       <div class="list menu">
-        <a href="#/devices">Devices (${me.devices} of 5)</a>
+        <a href="#/devices">${t('Devices ({n} of {max})', { n: me.devices, max: 5 })}</a>
         <a href="#/password">Change password</a>
         <a href="#/recovery">${me.hasRecoveryCode ? 'New recovery code' : 'Create a recovery code'}</a>
         ${IN_APP ? '' : '<button id="csv">Download all loans (Excel / CSV)</button>'}
@@ -723,7 +809,13 @@ async function settingsPage() {
       <button class="danger" id="out" style="margin-top:20px">Log out</button>
       <p style="text-align:center;margin-top:16px"><a class="soft" href="#/delete">Delete my account</a></p>
       ${privacyLink}
-      <p class="soft" style="text-align:center;margin-top:16px">Interest Book ${VERSION}</p>`);
+      <p class="soft" style="text-align:center;margin-top:16px"><span translate="no">Interest Book ${VERSION}</span></p>`);
+    onClick('[data-lang]', (b) => {
+      lang = b.dataset.lang;
+      localStorage.lang = lang;
+      document.documentElement.lang = lang;
+      render();
+    });
     onClick('[data-theme-choice]', (b) => {
       const v = b.dataset.themeChoice;
       if (v) {
@@ -758,7 +850,7 @@ async function profilePage() {
   return () => {
     show('Edit profile', `
       <form class="card">
-        <div class="who" style="margin-bottom:18px"><span class="avatar" aria-hidden="true">${esc(initials(me))}</span><span><b>${esc(me.username)}</b><span class="soft">Username (cannot be changed)</span></span></div>
+        <div class="who" style="margin-bottom:18px"><span class="avatar" aria-hidden="true">${esc(initials(me))}</span><span><b translate="no">${esc(me.username)}</b><span class="soft">Username (cannot be changed)</span></span></div>
         <div class="err"></div>
         <label>Full name<input name="fullName" value="${esc(me.fullName)}" maxlength="100" autocomplete="name"></label>
         <label>Business name<input name="business" value="${esc(me.business)}" maxlength="100" autocomplete="organization" placeholder="Shown at the top of Home"></label>
@@ -792,15 +884,15 @@ async function passwordPage() {
 
 async function devicesPage() {
   const { devices, max } = await api('/devices');
-  const when = (ms) => (ms ? new Date(ms).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : 'before this update');
+  const when = (ms) => (ms ? new Date(ms).toLocaleString(LOCALE[lang], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : t('before this update'));
   return () => {
     show('Devices', `
-      <p class="soft">This account is logged in on ${devices.length} of ${max} devices. If you do not know one, log it out and change your password.</p>
-      <div class="list">${devices.map((d) => `<div><span class="l"><b>${esc(d.name)}</b><span class="soft">${d.current ? 'This device' : `Last used: ${when(d.lastSeen)}`}</span></span>
+      <p class="soft">${t('This account is logged in on {n} of {max} devices. If you do not know one, log it out and change your password.', { n: devices.length, max })}</p>
+      <div class="list">${devices.map((d) => `<div><span class="l"><b>${esc(d.name)}</b><span class="soft">${d.current ? t('This device') : t('Last used: {time}', { time: when(d.lastSeen) })}</span></span>
         ${d.current ? '' : `<button class="danger small" data-device="${esc(d.id)}">Log out</button>`}</div>`).join('')}</div>
-      ${devices.length < max ? '<a class="btn" style="margin-top:12px" href="#/linkdevice">Link a device</a>' : `<p class="soft" style="margin-top:12px">You have reached ${max} devices. Log one out to link another.</p>`}`, { back: '#/settings' });
+      ${devices.length < max ? '<a class="btn" style="margin-top:12px" href="#/linkdevice">Link a device</a>' : `<p class="soft" style="margin-top:12px">${t('You have reached {max} devices. Log one out to link another.', { max })}</p>`}`, { back: '#/settings' });
     onClick('[data-device]', async (b) => {
-      if (!confirm('Log out this device?')) return;
+      if (!confirm(t('Log out this device?'))) return;
       await api(`/devices/${b.dataset.device}`, 'DELETE');
       toast('Device logged out');
       render();
@@ -819,7 +911,7 @@ async function showLinkPage() {
     qr.make();
     show('Link a device', `
       <div class="card" style="text-align:center">
-        <p>On the other device, open Interest Book and tap <b>Link with QR code</b> on the login page.</p>
+        <p>On the other device, open Interest Book and tap “Link with QR code” on the login page.</p>
         <div id="qr">${qr.createSvgTag({ cellSize: 6, margin: 24, scalable: true })}</div>
         <p style="font-size:1.4rem;font-weight:700;letter-spacing:.06em" id="linkcode">${esc(code)}</p>
         <p class="soft" id="left"></p>
@@ -833,19 +925,19 @@ async function showLinkPage() {
       const left = Math.ceil((end - Date.now()) / 1000);
       if (left <= 0) {
         clearInterval(timer);
-        box.innerHTML = '<button id="again">Show a new code</button>';
+        box.innerHTML = `<button id="again">${t('Show a new code')}</button>`;
         $('#linkcode').textContent = '';
-        $('#left').textContent = 'This code is too old.';
+        $('#left').textContent = t('This code is too old.');
         return onClick('#again', render);
       }
-      $('#left').textContent = `Works once, for ${left} more seconds`;
+      $('#left').textContent = t('Works once, for {n} more seconds', { n: left });
       if (asking || left % 3) return;
       asking = true;
       const added = await api('/devices').then((x) => x.devices.find((d) => !before.includes(d.id)), () => null);
       asking = false;
       if (added && box.isConnected) {
         clearInterval(timer);
-        toast(`${added.name} is linked`);
+        toast(t('{name} is linked', { name: added.name }));
         leave('#/devices');
       }
     }, 1000);
@@ -866,14 +958,13 @@ async function recoveryPage() {
     });
   };
 }
-const loanCount = (n) => `${n} ${n === 1 ? 'loan' : 'loans'}`;
 
 async function deletePage() {
   const loans = (await api('/loans')).length;
   return () => {
     show('Delete my account', `
       <form class="card">
-        <p>This deletes your account and everything in it: <b>${loanCount(loans)}</b>, people and ID proofs. It cannot be undone.</p>
+        <p>${t('This deletes your account and everything in it: {loans}, people and ID proofs. It cannot be undone.', { loans: `<b>${loanCount(loans)}</b>` })}</p>
         <p class="soft">Private backups can still contain your data for up to 90 days.</p>
         <div class="err"></div>
         <label>Your password<input name="password" type="password" autocomplete="current-password" required></label>
@@ -896,7 +987,7 @@ const NAV = [
   ['#/people', 'People', '<circle cx="9" cy="8" r="4"/><path d="M2 20c0-4 3-6 7-6s7 2 7 6M16 4a4 4 0 010 8M18 14c3 1 4 3 4 6"/>'],
   ['#/settings', 'Profile', '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="10" r="3"/><path d="M6.5 19c1-3 3-4 5.5-4s4.5 1 5.5 4"/>'],
 ];
-const ROUTES = { '': homePage, loans: loansPage, loan: loanPage, pay: payPage, new: loanFormPage, edit: loanFormPage, people: peoplePage, person: personPage, proof: proofPage, settings: settingsPage, recovery: recoveryPage, chat: chatPage, devices: devicesPage, linkdevice: showLinkPage, profile: profilePage, password: passwordPage, delete: deletePage };
+const ROUTES = { '': homePage, loans: loansPage, loan: loanPage, pay: payPage, payall: payAllPage, new: loanFormPage, edit: loanFormPage, people: peoplePage, person: personPage, proof: proofPage, settings: settingsPage, recovery: recoveryPage, chat: chatPage, devices: devicesPage, linkdevice: showLinkPage, profile: profilePage, password: passwordPage, delete: deletePage };
 
 let current = 0;
 async function render() {
@@ -908,13 +999,13 @@ async function render() {
   try {
     if (!store.token) return await (name === 'forgot' ? forgotPage() : name === 'link' ? linkPage(id) : name === 'signup' ? signupPage() : loginPage());
     nav.innerHTML = NAV.map(([href, text, icon]) =>
-      `<a href="${href}" ${href === `#/${name}` ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg>${text}</a>`).join('');
+      `<a href="${href}" ${href === `#/${name}` ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg>${t(text)}</a>`).join('');
     nav.hidden = false;
     const draw = await (ROUTES[name] ?? homePage)(id, new URLSearchParams(query));
     if (turn === current) draw();
   } catch (ex) {
     if (turn !== current) return;
-    show('Interest Book', `<div class="err">${esc(ex.message)}</div><button id="retry">Try again</button>`);
+    show('Interest Book', `<div class="err" translate="no">${esc(tError(ex.message))}</div><button id="retry">Try again</button>`);
     onClick('#retry', render);
   }
 }

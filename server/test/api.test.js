@@ -54,12 +54,16 @@ async function upgradeTest(newDb, reopen) {
     await q.run("INSERT INTO borrowers (name) VALUES ('Old person')");
     await q.run('DROP INDEX borrowers_account');
     await q.run('ALTER TABLE borrowers DROP COLUMN account_id');
+    await q.run('ALTER TABLE loans DROP COLUMN start_time');
+    await q.run('ALTER TABLE payments DROP COLUMN time');
+    await q.run("INSERT INTO loans (borrower_id, principal, rate_type, start_date) VALUES (1, 100, 'monthly', '2026-01-01')");
   });
   for (let i = 0; i < 2; i++) {
     db = await reopen(db);
     assert.deepEqual({ ...(await db.get('SELECT * FROM accounts')) }, { id: 1, username: 'me@example.com', password: 'hash', full_name: '', business: '', phone: '', recovery: '' });
     assert.deepEqual({ ...(await db.get('SELECT * FROM logins')) }, { token_hash: 'abc', account_id: 1, expires_at: 9999999999999, device: '', added_at: 0, last_seen: 0 });
     assert.equal((await db.get('SELECT * FROM borrowers')).account_id, 1, 'old records belong to the first account');
+    assert.equal((await db.get('SELECT * FROM loans')).start_time, '', 'old loans have no time');
   }
 }
 // Version 1.5 allowed only accounts 1 to 5; everything must survive removing that limit.
@@ -297,7 +301,7 @@ async function apiTest(t, newDb) {
   const ask = async (question) => (await call('POST', '/chat', { question })).body;
   token = staffToken;
   assert.match((await ask('how much does staff person owe')).text, /^Staff person: ₹/);
-  assert.match((await ask('how much is left to collect')).text, /on 1 open loan\./);
+  assert.match((await ask('how much is left to collect')).text, /₹6 is left to collect today \(₹5 principal \+ ₹1 interest\) on 1 loan/);
   assert.equal((await call('POST', '/chat', { question: '' })).status, 400);
   assert.equal((await call('POST', '/chat', { question: 'x'.repeat(301) })).status, 400);
   assert.equal((await call('POST', '/chat', { question: 'hi' }, { Authorization: '' })).status, 401);
@@ -367,6 +371,45 @@ async function apiTest(t, newDb) {
   assert.equal(viaSetup.status, 200);
   assert.equal((await forgot('raju', 'open-sesame')).status, 403);
   token = viaSetup.body.token;
+
+  // Several loans of one person: times, one total, one payment for all, joining a person saved twice. Now is 11:30 on 2026-04-01 in India.
+  const lend = async (b) => (await call('POST', '/loans', { rateType: 'fixed', fixedInterest: 0, ...b }));
+  const l1 = (await lend({ borrower: { name: 'Gopi' }, principal: 40000, startDate: '2026-03-01', startTime: '09:15' })).body;
+  assert.equal(l1.startTime, '09:15');
+  const G = `/borrowers/${l1.borrowerId}`;
+  const l2 = (await lend({ borrowerId: l1.borrowerId, principal: 40000, startDate: '2026-04-01' })).body;
+  assert.equal(l2.startTime, '11:30', 'an older app sends no time');
+  assert.equal((await lend({ borrowerId: l1.borrowerId, principal: 1, startDate: '2026-03-01' })).body.startTime, '');
+  assert.equal((await lend({ borrowerId: l1.borrowerId, principal: 1, startDate: '2026-04-01', startTime: '25:00' })).status, 400);
+  assert.deepEqual((await call('PUT', `/loans/${l1.id}`, { principal: 40000, rateType: 'fixed', fixedInterest: 0, startDate: '2026-03-01' })).body.startTime, '09:15', 'editing in an older app keeps the time');
+  const paid1 = (await call('POST', `/loans/${l1.id}/payments`, { date: '2026-03-10', time: '18:05', amount: 10000, kind: 'payment' })).body;
+  assert.equal(paid1.payments[0].time, '18:05');
+  const one = (await call('GET', `/loans/${l1.id}`)).body;
+  assert.deepEqual([one.totalDue, one.personOpenLoans, one.personDue], [30000, 3, 70001]);
+  assert.equal((await call('GET', `${G}?asOf=2026-03-20`)).body.totalDue, 30001, 'only loans given by that day');
+  assert.equal((await call('POST', `${G}/payments`, { date: '2026-04-01', amount: 70002 })).status, 400);
+  assert.equal((await call('GET', `/loans/${l1.id}`)).body.personDue, 70001, 'a payment that is too big saves nothing');
+  assert.equal((await call('POST', `${G}/payments`, { date: '2026-04-01', time: '10:00', amount: 35001, notes: 'UPI' })).status, 201);
+  const after = (await call('GET', G)).body.loans;
+  assert.deepEqual([l1.id, l2.id].map((id) => after.find((l) => l.id === id).totalDue), [0, 35000], 'oldest first');
+  assert.equal(after.reduce((n, l) => n + l.totalDue, 0), 35000);
+  const twin = (await lend({ borrower: { name: 'gopi', phone: '9876543210' }, principal: 500, startDate: '2026-04-01' })).body;
+  assert.deepEqual((await call('GET', G)).body.sameName, [{ id: twin.borrowerId, phone: '9876543210' }]);
+  assert.equal((await call('POST', `${G}/join`, { otherId: l1.borrowerId })).status, 400);
+  // Nobody else can touch them.
+  const mine2 = token;
+  token = staffToken;
+  const theirs = (await lend({ borrower: { name: 'Gopi' }, principal: 5, startDate: '2026-04-01' })).body.borrowerId;
+  assert.equal((await call('POST', `${G}/payments`, { date: '2026-04-01', amount: 1 })).status, 404);
+  assert.equal((await call('GET', `${G}?asOf=2026-04-01`)).status, 404);
+  assert.equal((await call('POST', `${G}/join`, { otherId: theirs })).status, 404);
+  assert.equal((await call('POST', `/borrowers/${theirs}/join`, { otherId: l1.borrowerId })).status, 404);
+  token = mine2;
+  assert.equal((await call('POST', `${G}/join`, { otherId: theirs })).status, 404);
+  const joined = (await call('POST', `${G}/join`, { otherId: twin.borrowerId })).body;
+  assert.deepEqual([joined.loans.length, joined.phone, joined.sameName.length], [4, '9876543210', 0]);
+  assert.equal((await call('GET', `/borrowers/${twin.borrowerId}`)).status, 404);
+  assert.match((await call('POST', '/chat', { question: 'gopi', lang: 'te' })).body.text, /₹35,500/);
 
   const old = token;
   token = (await call('PUT', '/password', { currentPassword: 'password1', newPassword: 'password2' })).body.token;

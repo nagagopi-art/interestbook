@@ -51,6 +51,13 @@ const fmt = (paise) => '₹' + rupees(paise).toLocaleString('en-IN', { maximumFr
 
 export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', signupsPerHour = 30, operator = '', email = '', now = () => new Date() } = {}) {
   const today = () => new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now());
+  const timeNow = () => new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(now());
+  // Older app versions send no time; then the current time is used for something that happens today.
+  const timeInput = (value, day) => {
+    if (value === undefined) return day === today() ? timeNow() : '';
+    if (value !== '' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) throw bad('Enter a valid time');
+    return value;
+  };
   const pastDate = (value, label) => {
     if (date(value, label) > today()) throw bad(`The ${label} cannot be in the future`);
     return value;
@@ -84,6 +91,7 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', signu
       rate: loan.rate,
       fixedInterest: rupees(loan.fixed_interest),
       startDate: loan.start_date,
+      startTime: loan.start_time,
       dueDate: loan.due_date,
       notes: loan.notes,
       status: c.closedOn ? 'closed' : loan.due_date && loan.due_date < asOf ? 'overdue' : 'active',
@@ -99,22 +107,24 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', signu
       discount: rupees(c.discount),
       totalDue: rupees(c.totalDue),
       payments: c.rows.reverse().map((p) => ({
-        id: p.id, date: p.date, amount: rupees(p.amount), kind: p.kind, notes: p.notes,
+        id: p.id, date: p.date, time: p.time, amount: rupees(p.amount), kind: p.kind, notes: p.notes,
         toInterest: rupees(p.toInterest), toPrincipal: rupees(p.toPrincipal), remaining: rupees(p.remaining),
       })),
     };
   }
 
-  async function listLoans(me, borrowerId, { withPayments = false } = {}) {
+  const total = (loans, key) => Math.round(loans.reduce((s, l) => s + l[key] * 100, 0)) / 100;
+
+  async function listLoans(me, borrowerId, { withPayments = false, asOf } = {}) {
     const loans = borrowerId
       ? await db.all(`${LOAN_SQL} WHERE b.account_id = ? AND l.borrower_id = ?`, me, borrowerId)
       : await db.all(`${LOAN_SQL} WHERE b.account_id = ?`, me);
     const byLoan = Map.groupBy(await db.all(`SELECT p.* FROM payments p JOIN loans l ON l.id = p.loan_id
                                              JOIN borrowers b ON b.id = l.borrower_id WHERE b.account_id = ?`, me), (p) => p.loan_id);
     return loans
-      .sort((a, b) => (a.start_date < b.start_date ? 1 : a.start_date > b.start_date ? -1 : b.id - a.id))
+      .sort((a, b) => (a.start_date < b.start_date ? 1 : a.start_date > b.start_date ? -1 : a.start_time < b.start_time ? 1 : a.start_time > b.start_time ? -1 : b.id - a.id))
       .map((l) => {
-        const { payments, ...rest } = present(l, byLoan.get(l.id) ?? []);
+        const { payments, ...rest } = present(l, byLoan.get(l.id) ?? [], asOf);
         return withPayments ? { ...rest, payments } : rest;
       });
   }
@@ -132,7 +142,7 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', signu
         : `On ${over.date} only ${fmt(over.amount - over.excess)} was due, but ${fmt(over.amount)} was entered`);
   }
 
-  function loanInput(b) {
+  function loanInput(b, oldTime) {
     const rateType = b.rateType;
     if (!['daily', 'monthly', 'yearly', 'fixed'].includes(rateType)) throw bad('Choose how interest is charged');
     const principal = money(b.principal, 'amount given');
@@ -146,7 +156,7 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', signu
     const start = pastDate(b.startDate, 'loan date');
     const due = b.dueDate ? date(b.dueDate, 'return date') : null;
     if (due && due < start) throw bad('The return date cannot be before the loan date');
-    return [principal, rateType, rate, fixed, start, due, text(b.notes, 'notes')];
+    return [principal, rateType, rate, fixed, start, b.startTime === undefined && oldTime !== undefined ? oldTime : timeInput(b.startTime, start), due, text(b.notes, 'notes')];
   }
 
   const insertBorrower = async (b, me, db_ = db) =>
@@ -347,7 +357,7 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', signu
 
   // ---------- data ----------
   app.post('/api/chat', async (req, res) =>
-    res.json(answer(text(req.body.question, 'question', { required: true, max: 300 }), await listLoans(req.user.id, null, { withPayments: true }), today())));
+    res.json(answer(text(req.body.question, 'question', { required: true, max: 300 }), await listLoans(req.user.id, null, { withPayments: true }), today(), req.body.lang)));
 
   app.get('/api/dashboard', async (req, res) => {
     const loans = await listLoans(req.user.id);
@@ -379,7 +389,45 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', signu
   app.post('/api/borrowers', async (req, res) => res.status(201).json(await getBorrower(await insertBorrower(req.body, req.user.id), req.user.id)));
   app.get('/api/borrowers/:id', async (req, res) => {
     const b = await getBorrower(req.params.id, req.user.id);
-    res.json(await presentBorrower(b));
+    if (!req.query.asOf) return res.json(await presentBorrower(b));
+    // What the person owed on a day, over all loans given by then.
+    const asOf = date(req.query.asOf, 'date');
+    const loans = (await listLoans(req.user.id, b.id, { asOf })).filter((l) => l.startDate <= asOf);
+    res.json({ totalDue: total(loans, 'totalDue'), principalDue: total(loans, 'principalDue'), interestDue: total(loans, 'interestDue') });
+  });
+  // One payment for everything the person owes. The oldest loan is paid first.
+  app.post('/api/borrowers/:id/payments', async (req, res) => {
+    const b = await getBorrower(req.params.id, req.user.id);
+    const paidOn = pastDate(req.body.date, 'payment date');
+    const time = timeInput(req.body.time, paidOn);
+    const amount = money(req.body.amount, 'amount');
+    const notes = text(req.body.notes, 'notes');
+    await db.tx(async (tx) => {
+      let left = amount;
+      for (const loan of await tx.all('SELECT * FROM loans WHERE borrower_id = ? AND start_date <= ? ORDER BY start_date, start_time, id', b.id, paidOn)) {
+        const part = Math.min(left, computeLoan(loan, await getPayments(loan.id, tx), paidOn).totalDue);
+        if (part <= 0) continue;
+        await tx.run('INSERT INTO payments (loan_id, date, amount, kind, time, notes) VALUES (?, ?, ?, ?, ?, ?)', loan.id, paidOn, part, 'payment', time, notes);
+        await assertPaymentsFit(loan.id, req.user.id, tx);
+        left -= part;
+      }
+      if (left > 0) throw bad(`On ${paidOn} only ${fmt(amount - left)} was due, but ${fmt(amount)} was entered`);
+    });
+    res.status(201).json(await presentBorrower(b));
+  });
+  // The same person was saved twice: moves everything of the other one here.
+  app.post('/api/borrowers/:id/join', async (req, res) => {
+    const id = await db.tx(async (tx) => {
+      const keep = await getBorrower(req.params.id, req.user.id, tx);
+      const other = await getBorrower(req.body.otherId, req.user.id, tx);
+      if (keep.id === other.id) throw bad('Choose two different people');
+      await tx.run('UPDATE loans SET borrower_id = ? WHERE borrower_id = ?', keep.id, other.id);
+      await tx.run('UPDATE proofs SET borrower_id = ? WHERE borrower_id = ?', keep.id, other.id);
+      await tx.run('UPDATE borrowers SET phone = ?, address = ? WHERE id = ?', keep.phone || other.phone, keep.address || other.address, keep.id);
+      await tx.run('DELETE FROM borrowers WHERE id = ?', other.id);
+      return keep.id;
+    });
+    res.json(await presentBorrower(await getBorrower(id, req.user.id)));
   });
   app.put('/api/borrowers/:id', async (req, res) => {
     const { id } = await getBorrower(req.params.id, req.user.id);
@@ -403,6 +451,7 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', signu
                           FROM proofs WHERE borrower_id = ? ORDER BY id`, b.id))
         .map((p) => ({ id: p.id, type: p.type, number: p.number, addedOn: p.added_on, hasPhoto: !!p.has_photo })),
       loans: await listLoans(b.account_id, b.id),
+      sameName: await db.all('SELECT id, phone FROM borrowers WHERE account_id = ? AND id <> ? AND LOWER(name) = LOWER(?) ORDER BY id', b.account_id, b.id, b.name),
     };
   }
 
@@ -466,8 +515,8 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', signu
     const values = loanInput(req.body);
     const id = await db.tx(async (tx) => {
       const borrowerId = req.body.borrowerId ? (await getBorrower(req.body.borrowerId, req.user.id, tx)).id : await insertBorrower(req.body.borrower, req.user.id, tx);
-      return (await tx.get(`INSERT INTO loans (borrower_id, principal, rate_type, rate, fixed_interest, start_date, due_date, notes)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`, borrowerId, ...values)).id;
+      return (await tx.get(`INSERT INTO loans (borrower_id, principal, rate_type, rate, fixed_interest, start_date, start_time, due_date, notes)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`, borrowerId, ...values)).id;
     });
     res.status(201).json(present(await getLoan(id, req.user.id), []));
   });
@@ -475,13 +524,15 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', signu
   app.get('/api/loans/:id', async (req, res) => {
     const loan = await getLoan(req.params.id, req.user.id);
     const asOf = req.query.asOf ? date(req.query.asOf, 'date') : today();
-    res.json(present(loan, await getPayments(loan.id), asOf));
+    const all = await listLoans(req.user.id, loan.borrower_id);
+    const open = all.filter((l) => l.status !== 'closed');
+    res.json({ ...present(loan, await getPayments(loan.id), asOf), personOpenLoans: open.length, personDue: total(open, 'totalDue') });
   });
   app.put('/api/loans/:id', async (req, res) => {
-    const { id } = await getLoan(req.params.id, req.user.id);
-    const values = loanInput(req.body);
+    const { id, start_time: oldTime } = await getLoan(req.params.id, req.user.id);
+    const values = loanInput(req.body, oldTime);
     await db.tx(async (tx) => {
-      await tx.run(`UPDATE loans SET principal = ?, rate_type = ?, rate = ?, fixed_interest = ?, start_date = ?, due_date = ?, notes = ?
+      await tx.run(`UPDATE loans SET principal = ?, rate_type = ?, rate = ?, fixed_interest = ?, start_date = ?, start_time = ?, due_date = ?, notes = ?
                   WHERE id = ?`, ...values, id);
       await assertPaymentsFit(id, req.user.id, tx);
     });
@@ -496,9 +547,10 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', signu
     const { id } = await getLoan(req.params.id, req.user.id);
     const { kind = 'payment' } = req.body;
     if (!['payment', 'principal', 'discount'].includes(kind)) throw bad('Choose a payment type');
-    const values = [pastDate(req.body.date, 'payment date'), money(req.body.amount, 'amount'), kind, text(req.body.notes, 'notes')];
+    const paidOn = pastDate(req.body.date, 'payment date');
+    const values = [paidOn, money(req.body.amount, 'amount'), kind, timeInput(req.body.time, paidOn), text(req.body.notes, 'notes')];
     await db.tx(async (tx) => {
-      await tx.run('INSERT INTO payments (loan_id, date, amount, kind, notes) VALUES (?, ?, ?, ?, ?)', id, ...values);
+      await tx.run('INSERT INTO payments (loan_id, date, amount, kind, time, notes) VALUES (?, ?, ?, ?, ?, ?)', id, ...values);
       await assertPaymentsFit(id, req.user.id, tx);
     });
     res.status(201).json(present(await getLoan(id, req.user.id), await getPayments(id)));
@@ -520,7 +572,7 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', signu
     };
     const cols = {
       Name: 'borrowerName', Phone: 'borrowerPhone', 'Amount given': 'principal', 'Interest type': 'rateType', 'Rate %': 'rate',
-      'From date': 'startDate', 'Return by': 'dueDate', 'Closed on': 'closedOn', Days: 'days', 'Total interest': 'interestTotal',
+      'From date': 'startDate', Time: 'startTime', 'Return by': 'dueDate', 'Closed on': 'closedOn', Days: 'days', 'Total interest': 'interestTotal',
       'Interest received': 'interestReceived', 'Interest remaining': 'interestDue', 'Principal received': 'principalReceived',
       'Principal remaining': 'principalDue', Discount: 'discount', 'Total remaining': 'totalDue', Status: 'status', Notes: 'notes',
     };

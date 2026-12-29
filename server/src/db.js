@@ -40,6 +40,7 @@ const schema = (t) => `
     rate DOUBLE PRECISION NOT NULL DEFAULT 0,
     fixed_interest BIGINT NOT NULL DEFAULT 0,
     start_date TEXT NOT NULL,
+    start_time TEXT NOT NULL DEFAULT '',     -- HH:MM, or empty when not known; interest counts days only
     due_date TEXT,
     notes TEXT NOT NULL DEFAULT ''
   );
@@ -50,6 +51,7 @@ const schema = (t) => `
     date TEXT NOT NULL,
     amount BIGINT NOT NULL CHECK (amount > 0),
     kind TEXT NOT NULL CHECK (kind IN ('payment','principal','discount')),
+    time TEXT NOT NULL DEFAULT '',
     notes TEXT NOT NULL DEFAULT ''
   );
   CREATE INDEX IF NOT EXISTS payments_loan ON payments(loan_id);
@@ -97,6 +99,7 @@ async function upgrade(q, kind) {
   }
 
   for (const [table, column, type] of [['accounts', 'recovery', "TEXT NOT NULL DEFAULT ''"], ['logins', 'device', "TEXT NOT NULL DEFAULT ''"],
+    ['loans', 'start_time', "TEXT NOT NULL DEFAULT ''"], ['payments', 'time', "TEXT NOT NULL DEFAULT ''"],
     ['logins', 'added_at', 'BIGINT NOT NULL DEFAULT 0'], ['logins', 'last_seen', 'BIGINT NOT NULL DEFAULT 0']]) {
     if (kind === 'postgres') await q.run(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${column} ${type}`);
     else if (!(await q.all(`SELECT name FROM pragma_table_info('${table}')`)).some((c) => c.name === column))

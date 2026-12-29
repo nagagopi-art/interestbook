@@ -117,3 +117,8 @@ button.chip { width: auto; min-height: 38px; margin: 0; padding: 6px 12px; borde
 .msg.mine { align-self: flex-end; border-radius: 14px 14px 4px 14px; background: var(--brand); color: var(--on-brand); }
 .msg a { display: block; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); color: var(--ink); text-decoration: none; }
 .msg a span { display: block; }
+
+/* One person with several loans */
+.list a.group { background: var(--tint, transparent); }
+.list a.sub { padding-left: 34px; }
+.list a.sub b { font-weight: 600; }
