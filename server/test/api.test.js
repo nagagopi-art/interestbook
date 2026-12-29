@@ -141,6 +141,10 @@ async function apiTest(t, newDb) {
   };
 
   assert.equal((await call('GET', '/loans')).status, 401);
+  const newest = (await call('GET', '/app')).body, apk = await fetch(`http://localhost:${server.address().port}/download/InterestBook.apk`);
+  assert.ok(newest.code >= 12 && newest.name);
+  assert.equal(apk.headers.get('content-type'), 'application/vnd.android.package-archive');
+  assert.equal(Buffer.from(await apk.arrayBuffer()).subarray(0, 2).toString(), 'PK');
   const page = async (path) => (await fetch(`http://localhost:${server.address().port}${path}`)).text();
   assert.match(await page('/privacy'), /<h1>Privacy policy<\/h1>\s*<p>.*run by A &#60;b&#62; &#38; Co\./);
   assert.match(await page('/delete-account'), /mailto:help@example\.com/);

@@ -17,9 +17,14 @@ try {
     npx cap sync android
     if ($LASTEXITCODE) { throw 'cap sync failed' }
     Set-Location android
-    .\gradlew.bat assembleRelease bundleRelease --no-daemon --console=plain
+    .\gradlew.bat assembleDirect bundleRelease --no-daemon --console=plain
     if ($LASTEXITCODE) { throw 'Gradle build failed' }
-    Copy-Item app\build\outputs\apk\release\app-release.apk ..\..\InterestBook.apk -Force
+    Copy-Item app\build\outputs\apk\direct\app-direct.apk ..\..\InterestBook.apk -Force
+    # The server gives this copy to phones that tap Update.
+    $built = (Get-Content app\build\outputs\apk\direct\output-metadata.json -Raw | ConvertFrom-Json).elements[0]
+    New-Item -ItemType Directory -Force ..\..\server\download | Out-Null
+    Copy-Item app\build\outputs\apk\direct\app-direct.apk ..\..\server\download\InterestBook.apk -Force
+    [IO.File]::WriteAllText("$PSScriptRoot\..\server\download\version.json", "{ ""code"": $($built.versionCode), ""name"": ""$($built.versionName)"" }`n")
     # The Play Store takes this file instead of the APK.
     Copy-Item app\build\outputs\bundle\release\app-release.aab ..\..\InterestBook.aab -Force
     Write-Host 'Done: InterestBook.apk and InterestBook.aab'

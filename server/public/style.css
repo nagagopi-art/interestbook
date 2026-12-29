@@ -118,6 +118,12 @@ button.chip { width: auto; min-height: 38px; margin: 0; padding: 6px 12px; borde
 .msg a { display: block; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); color: var(--ink); text-decoration: none; }
 .msg a span { display: block; }
 
+/* A new version of the phone app */
+#update { max-width: 760px; margin: auto; padding: 16px 16px 0; }
+#update .card { display: flex; align-items: center; gap: 12px; margin: 0; background: var(--tint); }
+#update .l { flex: 1; }
+#update button { width: auto; margin: 0; }
+
 /* One person with several loans */
 .list a.group { background: var(--tint, transparent); }
 .list a.sub { padding-left: 34px; }

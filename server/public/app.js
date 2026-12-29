@@ -10,7 +10,7 @@ if (IN_APP && localStorage.server) {
   localStorage.removeItem('server');
 }
 
-const VERSION = '2.0';
+const VERSION = '2.1';
 
 const store = {
   get token() { return localStorage.token || ''; },
@@ -989,11 +989,59 @@ const NAV = [
 ];
 const ROUTES = { '': homePage, loans: loansPage, loan: loanPage, pay: payPage, payall: payAllPage, new: loanFormPage, edit: loanFormPage, people: peoplePage, person: personPage, proof: proofPage, settings: settingsPage, recovery: recoveryPage, chat: chatPage, devices: devicesPage, linkdevice: showLinkPage, profile: profilePage, password: passwordPage, delete: deletePage };
 
+// ---------- new version of the phone app ----------
+let newVersion = null; // { name, state }: only set in the Android app when the server has a newer one
+let checkedAt = 0;
+async function checkUpdate() {
+  const updater = IN_APP && window.Capacitor.Plugins.Updater;
+  if (!updater || newVersion || Date.now() - checkedAt < 3600e3) return;
+  checkedAt = Date.now();
+  try {
+    const mine = await updater.info();
+    if (!mine.canInstall) return; // the Play Store updates its own apps
+    const newest = await (await fetch(`${SERVER}/api/app`, { signal: AbortSignal.timeout(90000) })).json();
+    if (newest.code > mine.code) newVersion = { name: newest.name, state: '' };
+    drawUpdate();
+  } catch {
+    checkedAt = 0; // offline; tried again on the next page
+  }
+}
+function drawUpdate() {
+  const box = $('#update');
+  const page = location.hash.replace(/^#\/?/, '');
+  box.hidden = !newVersion || !['', 'settings'].includes(page);
+  if (box.hidden) return;
+  const { name, state, busy } = newVersion;
+  box.innerHTML = `<div class="card"><span class="l"><b>${t('New version {v}', { v: esc(name) })}</b><br><span class="soft" role="status">${t(state || 'You stay logged in and your data stays safe.', { n: newVersion.percent })}</span></span>
+    <button ${busy ? 'disabled' : ''}>${t('Update')}</button></div>`;
+  $('button', box).onclick = installUpdate;
+}
+async function installUpdate() {
+  const updater = window.Capacitor.Plugins.Updater;
+  const say = (state, busy) => { Object.assign(newVersion, { state, busy }); drawUpdate(); };
+  say('Downloading…', true);
+  const listener = await updater.addListener('progress', ({ percent }) => {
+    if (!newVersion.busy) return;
+    newVersion.percent = percent;
+    say('Downloading… {n}%', true);
+  });
+  try {
+    await updater.update({ url: `${SERVER}/download/InterestBook.apk` });
+    say('Tap Install on the next screen. If Android asks, allow Interest Book to install apps.', false);
+  } catch {
+    say('The update did not download. Check your internet and tap Update again.', false);
+  } finally {
+    listener.remove();
+  }
+}
+
 let current = 0;
 async function render() {
   const turn = ++current;
   const [path, query] = location.hash.replace(/^#\/?/, '').split('?');
   const [name, id] = path.split('/');
+  drawUpdate();
+  checkUpdate();
   const nav = $('#nav');
   nav.hidden = true;
   try {
@@ -1013,6 +1061,7 @@ async function render() {
 // Android back button: previous page, or close the app on the home page.
 if (IN_APP) {
   const { App } = window.Capacitor.Plugins;
+  App?.addListener('resume', checkUpdate);
   App?.addListener('backButton', ({ canGoBack }) => {
     if (canGoBack && !['', '#/'].includes(location.hash)) history.back();
     else App.exitApp();

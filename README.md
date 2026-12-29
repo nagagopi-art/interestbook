@@ -33,6 +33,14 @@ Copy `InterestBook.apk` to the phone, open it and log in. Allow installing from 
 
 To use a server running on this PC instead, open its address in the phone's browser on the same Wi-Fi.
 
+### Give everyone a new version
+
+1. Raise `versionCode` and `versionName` in `mobile/android/app/build.gradle`, and `VERSION` in `server/public/app.js`.
+2. Run `mobile/build-apk.ps1`. It also puts the APK in `server/download`.
+3. Commit, push and deploy the server.
+
+The app then shows **New version** with an **Update** button on Home, Profile and the login page. Nothing is installed until the user taps it and confirms with **Install**, and they stay logged in. This works from version 2.1. The Play Store build leaves updates to the Play Store.
+
 ## Accounts
 
 - Anyone can tap **Create account** on the login page. All accounts are equal, and each has its own separate people, loans and payments. No account can see or change another.

@@ -6,6 +6,7 @@ mobile/android/keystore.properties
 *.jks
 *.keystore
 *.apk
+!server/download/InterestBook.apk
 *.aab
 deploy/*.tar.gz
 .neon

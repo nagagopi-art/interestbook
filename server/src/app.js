@@ -1,4 +1,5 @@
 import express from 'express';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { randomInt } from 'node:crypto';
 import { computeLoan } from './interest.js';
@@ -254,6 +255,14 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', signu
   });
 
   app.get('/api/status', (_req, res) => res.json({ app: 'interest-book' }));
+  // The newest phone app, made by mobile/build-apk.ps1. Older apps offer it as an update.
+  const downloads = new URL('../download/', import.meta.url);
+  let appVersion = { code: 0, name: '' };
+  try {
+    appVersion = JSON.parse(readFileSync(new URL('version.json', downloads), 'utf8'));
+  } catch { /* no app file on this server */ }
+  app.get('/api/app', (_req, res) => res.json(appVersion));
+  app.get('/download/InterestBook.apk', (_req, res) => res.download(fileURLToPath(new URL('InterestBook.apk', downloads)), 'InterestBook.apk', { headers: { 'Content-Type': 'application/vnd.android.package-archive', 'Cache-Control': 'no-cache' } }));
 
   app.post('/api/login', async (req, res) => {
     const account = await findAccount(req.body.username);
