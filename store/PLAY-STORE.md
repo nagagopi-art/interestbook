@@ -5,12 +5,14 @@ Files to upload: `InterestBook.aab` (project folder) and the pictures in this fo
 ## Before you start
 
 1. **Developer account.** Register at [play.google.com/console](https://play.google.com/console). There is a one-time fee, paid by card.
-   Google asks for an **organization** account, with a D-U-N-S number for the business, when an app provides financial services such as loans ([account types](https://support.google.com/googleplay/android-developer/answer/13634885)). This app only keeps records, which that page does not mention. Ask Play Console support which type you need before paying.
+   The fee is US$25, and prepaid cards are not accepted ([details](https://support.google.com/googleplay/android-developer/answer/6112435)).
+   Google requires an **organization** account for "financial products and services, including banking, loans..." ([account types](https://support.google.com/googleplay/android-developer/answer/13634885)). Its definition is broad: "related to the management or investment of money" ([policy](https://support.google.com/googleplay/android-developer/answer/9876821)). It does not mention record books like this one, so an organization account is the safer choice. It needs a registered business and a D-U-N-S number, which Dun & Bradstreet gives free of charge.
+   A personal account may be refused for this app, and the fee may not come back. Ask Play Console support before paying.
 2. **Privacy page.** In Render, open **interest-book > Environment** and add:
    - `OPERATOR_NAME`: your name or business name, the same as the developer name on Google Play
    - `CONTACT_EMAIL`: an address you read, because it becomes public
 
-   Then deploy, open https://interest-book.onrender.com/privacy and read it. It must be true. It promises that backups are deleted within 90 days, so delete old backup files.
+   Then deploy, open https://interest-book.onrender.com/privacy and read it. It must be true. It promises that backups are deleted within 90 days. The weekly backup deletes files after 80 days, but only when it runs; delete copies on USB drives yourself.
 3. **Test login for Google.** Create an account in the app only for the reviewers, with a few invented loans. Do not use a real one.
 
 ## Store listing
@@ -31,7 +33,8 @@ Files to upload: `InterestBook.aab` (project folder) and the pictures in this fo
 > • A loan assistant answers questions such as "Who has to pay this week?"
 > • Keep notes and ID proofs with each person
 > • Use one account on up to 5 devices and link them with a QR code
-> • Light and dark theme
+> • English, Telugu and Hindi, light and dark theme
+> • One total for a person with several loans, with the date and time of each
 >
 > Each account is separate, and other users cannot see your records. There are no ads.
 >
