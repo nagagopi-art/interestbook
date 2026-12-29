@@ -1,0 +1,175 @@
+// One small interface over two databases:
+//   SQLite      - a file, used on a PC or your own server
+//   PostgreSQL  - used when DATABASE_URL is set (for example Neon)
+// get/all/run take SQL with ? placeholders. tx(fn) runs fn(q) in a transaction; use only q inside it.
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+
+const schema = (t) => `
+  CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY CHECK (id = 1),   -- one owner account
+    username TEXT NOT NULL,
+    password TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    expires_at BIGINT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS borrowers (
+    id ${t.id},
+    name TEXT NOT NULL,
+    phone TEXT NOT NULL DEFAULT '',
+    address TEXT NOT NULL DEFAULT ''
+  );
+  -- money columns are integer paise
+  CREATE TABLE IF NOT EXISTS loans (
+    id ${t.id},
+    borrower_id INTEGER NOT NULL REFERENCES borrowers(id),
+    principal BIGINT NOT NULL CHECK (principal > 0),
+    rate_type TEXT NOT NULL CHECK (rate_type IN ('daily','monthly','yearly','fixed')),
+    rate DOUBLE PRECISION NOT NULL DEFAULT 0,
+    fixed_interest BIGINT NOT NULL DEFAULT 0,
+    start_date TEXT NOT NULL,
+    due_date TEXT,
+    notes TEXT NOT NULL DEFAULT ''
+  );
+  CREATE INDEX IF NOT EXISTS loans_borrower ON loans(borrower_id);
+  CREATE TABLE IF NOT EXISTS payments (
+    id ${t.id},
+    loan_id INTEGER NOT NULL REFERENCES loans(id) ON DELETE CASCADE,
+    date TEXT NOT NULL,
+    amount BIGINT NOT NULL CHECK (amount > 0),
+    kind TEXT NOT NULL CHECK (kind IN ('payment','principal','discount')),
+    notes TEXT NOT NULL DEFAULT ''
+  );
+  CREATE INDEX IF NOT EXISTS payments_loan ON payments(loan_id);
+  CREATE TABLE IF NOT EXISTS proofs (
+    id ${t.id},
+    borrower_id INTEGER NOT NULL REFERENCES borrowers(id) ON DELETE CASCADE,
+    type TEXT NOT NULL CHECK (type IN ('aadhaar','pan','other')),
+    number TEXT NOT NULL DEFAULT '',         -- Aadhaar: last 4 digits only
+    photo ${t.blob},                         -- JPEG
+    added_on TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS proofs_borrower ON proofs(borrower_id);
+  CREATE TABLE IF NOT EXISTS phone_checks (
+    borrower_id INTEGER PRIMARY KEY REFERENCES borrowers(id) ON DELETE CASCADE,
+    phone TEXT NOT NULL,                     -- the number that was checked
+    code TEXT,
+    expires_at BIGINT,
+    tries INTEGER NOT NULL DEFAULT 0,
+    verified_on TEXT
+  );`;
+
+export const openDb = ({ file, url }) => (url ? openPostgres(url) : openSqlite(file));
+
+async function openSqlite(file) {
+  const { DatabaseSync } = await import('node:sqlite');
+  if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
+  const raw = new DatabaseSync(file);
+  raw.exec('PRAGMA foreign_keys = ON;' + schema({ id: 'INTEGER PRIMARY KEY', blob: 'BLOB' }));
+  const q = {
+    get: async (sql, ...p) => raw.prepare(sql).get(...p),
+    all: async (sql, ...p) => raw.prepare(sql).all(...p),
+    run: async (sql, ...p) => Number(raw.prepare(sql).run(...p).changes),
+  };
+  // There is one connection, so everything else waits while a transaction is open.
+  let queue = Promise.resolve();
+  const wait = (fn) => {
+    const result = queue.then(fn);
+    queue = result.catch(() => {});
+    return result;
+  };
+  return {
+    kind: 'sqlite',
+    get: (...a) => wait(() => q.get(...a)),
+    all: (...a) => wait(() => q.all(...a)),
+    run: (...a) => wait(() => q.run(...a)),
+    tx: (fn) => wait(async () => {
+      raw.exec('BEGIN IMMEDIATE');
+      try {
+        const result = await fn(q);
+        raw.exec('COMMIT');
+        return result;
+      } catch (e) {
+        raw.exec('ROLLBACK');
+        throw e;
+      }
+    }),
+    close: async () => raw.close(),
+  };
+}
+
+async function openPostgres(url) {
+  const { default: pg } = await import('pg');
+  const pool = new pg.Pool({
+    connectionString: url,
+    max: 5,
+    connectionTimeoutMillis: 20000,
+    types: { getTypeParser: (oid, format) => (oid === 20 ? Number : pg.types.getTypeParser(oid, format)) }, // BIGINT as number
+  });
+  pool.on('error', (e) => console.error('Idle database connection closed:', e.message)); // Neon does this when it sleeps
+  const on = (client) => {
+    const query = (sql, p) => {
+      let n = 0;
+      return client.query(sql.replace(/\?/g, () => `$${++n}`), p);
+    };
+    return {
+      get: async (sql, ...p) => (await query(sql, p)).rows[0],
+      all: async (sql, ...p) => (await query(sql, p)).rows,
+      run: async (sql, ...p) => (await query(sql, p)).rowCount,
+      exec: (sql) => client.query(sql),
+    };
+  };
+  const tx = async (fn) => {
+    const client = await pool.connect();
+    let broken;
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT pg_advisory_xact_lock(4000)'); // one change at a time, like SQLite
+      const result = await fn(on(client));
+      await client.query('COMMIT');
+      return result;
+    } catch (e) {
+      await client.query('ROLLBACK').catch((err) => { broken = err; });
+      throw e;
+    } finally {
+      client.release(broken);
+    }
+  };
+  await tx((q) => q.exec(schema({ id: 'INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY', blob: 'BYTEA' })));
+  return { kind: 'postgres', ...on(pool), tx, close: () => pool.end() };
+}
+
+// Copies everything except login sessions into an empty database of either kind.
+export async function copyAll(from, to) {
+  await from.tx((src) => to.tx(async (dst) => {
+    if (await dst.get('SELECT 1 AS x FROM users') || await dst.get('SELECT 1 AS x FROM borrowers'))
+      throw new Error('The target database already has data');
+    for (const table of ['users', 'borrowers', 'loans', 'payments', 'proofs', 'phone_checks']) {
+      const key = table === 'phone_checks' ? 'borrower_id' : 'id';
+      let last = 0;
+      for (;;) {
+        // Small batches, because photos are large.
+        const rows = await src.all(`SELECT * FROM ${table} WHERE ${key} > ? ORDER BY ${key} LIMIT ${table === 'proofs' ? 10 : 500}`, last);
+        if (!rows.length) break;
+        for (const row of rows) {
+          const cols = Object.keys(row);
+          await dst.run(`INSERT INTO ${table} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`, ...Object.values(row));
+        }
+        last = rows.at(-1)[key];
+      }
+      if (to.kind === 'postgres' && !['users', 'phone_checks'].includes(table) && last)
+        await dst.get('SELECT setval(pg_get_serial_sequence(?, ?), ?)', table, 'id', last);
+    }
+  }));
+}
+
+export async function saveCopy(db, file) {
+  const copy = await openDb({ file });
+  try {
+    await copyAll(db, copy);
+  } finally {
+    await copy.close();
+  }
+}

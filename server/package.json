@@ -1,0 +1,22 @@
+{
+  "name": "interest-book-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/index.js",
+    "import": "node --disable-warning=ExperimentalWarning src/import.js",
+    "test": "node --disable-warning=ExperimentalWarning --test",
+    "reset-password": "node --disable-warning=ExperimentalWarning src/reset-password.js"
+  },
+  "dependencies": {
+    "express": "^5.3.0",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "embedded-postgres": "^19.0.0-beta.20"
+  }
+}
