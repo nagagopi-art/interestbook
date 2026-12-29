@@ -1,8 +1,15 @@
 // Runs both in the browser (served by the Node server) and inside the Android app.
 const IN_APP = !!window.Capacitor?.isNativePlatform?.();
 
+const ONLINE_SERVER = 'https://interest-book.onrender.com';
+// Phones set up before the app went online still point to the PC.
+if (IN_APP && localStorage.server === 'http://192.168.0.132:4000') {
+  localStorage.removeItem('server');
+  localStorage.removeItem('token');
+}
+
 const store = {
-  get server() { return IN_APP ? localStorage.server || '' : location.origin; },
+  get server() { return IN_APP ? localStorage.server || ONLINE_SERVER : location.origin; },
   get token() { return localStorage.token || ''; },
 };
 
@@ -103,10 +110,10 @@ const lines = (rows) => `<dl>${rows.filter(Boolean).map(([k, v, cls = '']) => `<
 function serverPage() {
   show('Connect to server', `
     <form class="card">
-      <p class="soft">Type the server address. The server shows it when it starts.</p>
+      <p class="soft">This is the online server. Change it only if you use your own.</p>
       <div class="err"></div>
       <label>Server address<input name="server" inputmode="url" autocapitalize="off" autocorrect="off" required
-        placeholder="http://192.168.0.10:4000" value="${esc(store.server || 'http://192.168.0.132:4000')}"></label>
+        placeholder="http://192.168.0.10:4000" value="${esc(store.server)}"></label>
       <button type="submit">Connect</button>
     </form>`);
   onSubmit($('form'), async ({ server }) => {
@@ -568,7 +575,7 @@ async function render() {
   const [name, id] = path.split('/');
   const nav = $('#nav');
   nav.hidden = true;
-  if (IN_APP && (name === 'server' || !store.server)) return serverPage();
+  if (IN_APP && name === 'server') return serverPage();
   try {
     if (!store.token) return await loginPage();
     nav.innerHTML = NAV.map(([href, text, icon]) =>
