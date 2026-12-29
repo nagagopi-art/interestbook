@@ -10,7 +10,7 @@ if (IN_APP && localStorage.server) {
   localStorage.removeItem('server');
 }
 
-const VERSION = '2.1';
+const VERSION = '2.2';
 
 const store = {
   get token() { return localStorage.token || ''; },
