@@ -1,13 +1,9 @@
 import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { randomInt } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { computeLoan } from './interest.js';
 import { validAadhaar, validPan } from './proofs.js';
-import { saveCopy } from './db.js';
-import { hashPassword, checkPassword, createSession, sessionUser, endSession } from './auth.js';
+import { hashPassword, checkPassword, createSession, sessionUser, endSession, listDevices, removeDevice, deviceName, MAX_DEVICES } from './auth.js';
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -51,7 +47,7 @@ const toId = (v) => (/^\d{1,9}$/.test(String(v)) ? Number(v) : 0);
 const rupees = (paise) => paise / 100;
 const fmt = (paise) => '₹' + rupees(paise).toLocaleString('en-IN', { maximumFractionDigits: 2 });
 
-export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', now = () => new Date() } = {}) {
+export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', signupsPerHour = 30, now = () => new Date() } = {}) {
   const today = () => new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now());
   const pastDate = (value, label) => {
     if (date(value, label) > today()) throw bad(`The ${label} cannot be in the future`);
@@ -180,9 +176,7 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', now =
   app.use((req, _res, next) => { req.body ??= {}; next(); });
 
   // ---------- login ----------
-  const OWNER = 1;
   const findAccount = (username, q = db) => q.get('SELECT * FROM accounts WHERE LOWER(username) = LOWER(?)', String(username ?? '').trim());
-  const hasOwner = async () => !!(await db.get('SELECT 1 AS x FROM accounts WHERE id = 1'));
   const usernameInput = (v) => text(v, 'username', { required: true, max: 50 });
   const password = (v) => {
     if (typeof v !== 'string' || v.length < 8 || v.length > 200) throw bad('Password must be at least 8 characters');
@@ -192,6 +186,7 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', now =
   const setPassword = (id, value) => db.tx(async (tx) => {
     await tx.run('UPDATE accounts SET password = ? WHERE id = ?', hashPassword(value), id);
     await tx.run('DELETE FROM logins WHERE account_id = ?', id);
+    for (const [code, l] of links) if (l.id === id) links.delete(code);
   });
 
   // Slows down guessing: 10 wrong tries locks that visitor (not the account) out for 15 minutes.
@@ -213,58 +208,77 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', now =
     failures = failures.filter((f) => f.ip !== clientIp(req));
     return true;
   }
-  function checkSetupCode(req) {
-    limit(req);
-    if (String(req.body.setupCode ?? '').trim() !== setupCode) {
-      failed(req);
-      throw new HttpError(403, 'Wrong setup code');
-    }
+  // Each account has a secret recovery code, shown once, for when the password is forgotten.
+  const LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const cleanCode = (v) => String(v ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const makeCode = () => Array.from({ length: 3 }, () => Array.from({ length: 4 }, () => LETTERS[randomInt(32)]).join('')).join('-');
+  async function newRecoveryCode(id) {
+    const code = makeCode();
+    await db.run('UPDATE accounts SET recovery = ? WHERE id = ?', hashPassword(cleanCode(code)), id);
+    return code;
   }
 
-  app.get('/api/status', async (_req, res) =>
-    res.json({ app: 'interest-book', needsSetup: !(await hasOwner()), needsSetupCode: !!setupCode, canReset: !!setupCode }));
+  async function newSession(req, id, options) {
+    const token = await createSession(db, id, deviceName(req), options);
+    if (!token) throw Object.assign(new HttpError(409, `This account is already logged in on ${MAX_DEVICES} devices. Log out from one of them first.`), { tooManyDevices: true });
+    return token;
+  }
 
-  app.post('/api/setup', async (req, res) => {
-    if (await hasOwner()) throw new HttpError(409, 'An account already exists. Please log in.');
-    if (setupCode) checkSetupCode(req);
-    const made = await db.get('INSERT INTO accounts (id, username, password) VALUES (1, ?, ?) ON CONFLICT DO NOTHING RETURNING id',
-      usernameInput(req.body.username), hashPassword(password(req.body.password)));
-    if (!made) throw new HttpError(409, 'An account already exists. Please log in.');
-    res.status(201).json({ token: await createSession(db, OWNER) });
+  // Linking a device: a logged-in device shows a code (as a QR code), which works once and for 2 minutes.
+  const LINK_MS = 2 * 60000;
+  const links = new Map(); // code -> { id, until }
+  app.post('/api/link', async (req, res) => {
+    limit(req);
+    const code = cleanCode(req.body.code);
+    const link = links.get(code);
+    links.delete(code);
+    if (!link || link.until < Date.now()) {
+      failed(req);
+      throw new HttpError(403, 'This code is wrong or too old. Make a new one on the other device.');
+    }
+    const user = await db.get('SELECT username FROM accounts WHERE id = ?', link.id);
+    if (!user) throw new HttpError(403, 'This account no longer exists');
+    res.json({ token: await newSession(req, link.id), username: user.username });
   });
+
+  app.get('/api/status', (_req, res) => res.json({ app: 'interest-book' }));
 
   app.post('/api/login', async (req, res) => {
     const account = await findAccount(req.body.username);
     if (!checkLogin(req, account, req.body.password)) throw new HttpError(401, 'Wrong username or password');
-    res.json({ token: await createSession(db, account.id) });
+    res.json({ token: await newSession(req, account.id, { logoutOthers: req.body.logoutOthers === true }) });
   });
 
   // Anyone may create an account, which starts empty and sees only its own records.
   let signups = [];
   app.post('/api/signup', async (req, res) => {
-    if (!(await hasOwner())) throw new HttpError(403, 'The owner account must be created first');
     signups = signups.filter((s) => s.time > Date.now() - 60 * 60000);
-    if (signups.filter((s) => s.ip === clientIp(req)).length >= 10) throw new HttpError(429, 'Too many new accounts from here. Try again in an hour.');
+    if (signups.filter((s) => s.ip === clientIp(req)).length >= signupsPerHour) throw new HttpError(429, 'Too many new accounts from here. Try again in an hour.');
     const username = usernameInput(req.body.username);
     const hash = hashPassword(password(req.body.password));
     const id = await db.tx(async (tx) => {
       if (await findAccount(username, tx)) throw bad('This username is already used. Choose another one.');
-      const made = await tx.get('INSERT INTO accounts (id, username, password) SELECT MAX(id) + 1, ?, ? FROM accounts RETURNING id', username, hash);
+      const made = await tx.get('INSERT INTO accounts (id, username, password) SELECT COALESCE(MAX(id), 0) + 1, ?, ? FROM accounts RETURNING id', username, hash);
       return made.id;
     });
     signups.push({ ip: clientIp(req), time: Date.now() });
-    res.status(201).json({ token: await createSession(db, id) });
+    res.status(201).json({ recoveryCode: await newRecoveryCode(id), token: await createSession(db, id, deviceName(req)) });
   });
 
-  // Forgot password: whoever knows the server's setup code may choose a new one.
+  // Forgot password: the account's own recovery code lets its user choose a new one, and is then replaced.
+  // Accounts made before recovery codes existed can use the server's setup code until they make one.
   app.post('/api/forgot', async (req, res) => {
-    if (!setupCode) throw bad('This server has no setup code. Use "npm run reset-password" on the server.');
-    checkSetupCode(req);
+    limit(req);
     const next = password(req.body.newPassword);
     const account = await findAccount(req.body.username);
-    if (!account) throw bad('There is no login with this username');
+    const given = String(req.body.recoveryCode ?? '').trim();
+    const right = checkPassword(cleanCode(given), account?.recovery || NOBODY) && !!account?.recovery;
+    if (!right && !(account && !account.recovery && setupCode && given === setupCode)) {
+      failed(req);
+      throw new HttpError(403, 'Wrong username or recovery code');
+    }
     await setPassword(account.id, next);
-    res.json({ token: await createSession(db, account.id) });
+    res.json({ recoveryCode: await newRecoveryCode(account.id), token: await createSession(db, account.id, deviceName(req)) });
   });
 
   app.use('/api', async (req, _res, next) => {
@@ -273,10 +287,6 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', now =
     if (!req.user) throw new HttpError(401, 'Please log in');
     next();
   });
-  const ownerOnly = (req, _res, next) => {
-    if (req.user.id !== OWNER) throw new HttpError(403, 'Only the owner can do this');
-    next();
-  };
 
   app.post('/api/logout', async (req, res) => {
     await endSession(db, req.token);
@@ -287,32 +297,35 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', now =
     const next = password(req.body.newPassword);
     if (!checkLogin(req, await findAccount(req.user.username), req.body.currentPassword)) throw bad('Current password is wrong');
     await setPassword(req.user.id, next);
-    res.json({ token: await createSession(db, req.user.id) });
+    res.json({ token: await createSession(db, req.user.id, deviceName(req)) });
   });
 
-  // ---------- accounts (each has its own separate loans) ----------
-  const listAccounts = () => db.all(`SELECT a.id, a.username, a.full_name AS name,
-    (SELECT COUNT(*) FROM loans l JOIN borrowers b ON b.id = l.borrower_id WHERE b.account_id = a.id) AS loans
-    FROM accounts a ORDER BY a.id`);
-  const otherAccount = async (req) => {
-    const id = toId(req.params.id);
-    if (id === OWNER || !(await db.get('SELECT 1 AS x FROM accounts WHERE id = ?', id))) throw new HttpError(404, 'Login not found');
-    return id;
-  };
+  // ---------- my account ----------
   app.put('/api/me', async (req, res) => {
     await db.run('UPDATE accounts SET full_name = ?, business = ?, phone = ? WHERE id = ?', text(req.body.fullName, 'name', { max: 100 }),
       text(req.body.business, 'business name', { max: 100 }), text(req.body.phone, 'phone', { max: 30 }), req.user.id);
     res.json({ ok: true });
   });
   app.get('/api/me', async (req, res) => {
-    const isOwner = req.user.id === OWNER;
-    const p = await db.get('SELECT full_name, business, phone FROM accounts WHERE id = ?', req.user.id);
-    res.json({ username: req.user.username, fullName: p.full_name, business: p.business, phone: p.phone, isOwner, logins: isOwner ? await listAccounts() : [] });
+    const p = await db.get('SELECT full_name, business, phone, recovery FROM accounts WHERE id = ?', req.user.id);
+    res.json({ username: req.user.username, fullName: p.full_name, business: p.business, phone: p.phone, hasRecoveryCode: !!p.recovery, devices: (await listDevices(db, req.user.id)).length });
   });
-  app.put('/api/logins/:id/password', ownerOnly, async (req, res) => {
-    const next = password(req.body.newPassword);
-    await setPassword(await otherAccount(req), next);
+  app.get('/api/devices', async (req, res) =>
+    res.json({ max: MAX_DEVICES, devices: (await listDevices(db, req.user.id)).map((d) => ({ ...d, current: d.id === req.user.device })) }));
+  app.delete('/api/devices/:id', async (req, res) => {
+    if (!(await removeDevice(db, req.user.id, req.params.id))) throw new HttpError(404, 'This device is already logged out');
     res.json({ ok: true });
+  });
+  app.post('/api/devices/link', async (req, res) => {
+    if ((await listDevices(db, req.user.id)).length >= MAX_DEVICES) throw new HttpError(409, `At most ${MAX_DEVICES} devices can be linked. Log one out first.`);
+    for (const [code, l] of links) if (l.id === req.user.id || l.until < Date.now()) links.delete(code);
+    const code = makeCode().slice(0, 9);
+    links.set(cleanCode(code), { id: req.user.id, until: Date.now() + LINK_MS });
+    res.json({ code, seconds: LINK_MS / 1000 });
+  });
+  app.post('/api/me/recovery-code', async (req, res) => {
+    if (!checkLogin(req, await findAccount(req.user.username), req.body.password)) throw bad('Password is wrong');
+    res.json({ recoveryCode: await newRecoveryCode(req.user.id) });
   });
   // The caller must say how many loans will be lost, so records are never deleted by surprise.
   const deleteAccount = (id, expectedLoans) =>
@@ -324,12 +337,7 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', now =
       await tx.run('DELETE FROM borrowers WHERE account_id = ?', id);
       await tx.run('DELETE FROM accounts WHERE id = ?', id);
     });
-  app.delete('/api/logins/:id', ownerOnly, async (req, res) => {
-    await deleteAccount(await otherAccount(req), toId(req.query.loans ?? 0));
-    res.json({ ok: true });
-  });
   app.post('/api/me/delete', async (req, res) => {
-    if (req.user.id === OWNER) throw new HttpError(403, 'The owner account cannot be deleted here');
     if (!checkLogin(req, await findAccount(req.user.username), req.body.password)) throw bad('Password is wrong');
     await deleteAccount(req.user.id, toId(req.body.loans));
     res.json({ ok: true });
@@ -515,29 +523,13 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', now =
     res.type('text/csv').send('\uFEFF' + lines.map((r) => r.map(cell).join(',')).join('\r\n'));
   });
 
-  app.get('/api/backup', ownerOnly, async (_req, res, next) => {
-    const dir = mkdtempSync(join(tmpdir(), 'interest-'));
-    const file = join(dir, 'interest.db');
-    const clean = () => rmSync(dir, { recursive: true, force: true });
-    try {
-      await saveCopy(db, file);
-    } catch (e) {
-      clean();
-      throw e;
-    }
-    res.download(file, 'interest.db', (err) => {
-      clean();
-      if (err && !res.headersSent) next(err);
-    });
-  });
-
   app.use('/api', () => { throw new HttpError(404, 'Not found'); });
   app.use(express.static(fileURLToPath(new URL('../public', import.meta.url))));
 
   app.use((err, _req, res, _next) => {
     const status = err.status ?? 500;
     if (status >= 500) console.error(err);
-    res.status(status).json({ error: status >= 500 ? 'Something went wrong on the server' : err.message });
+    res.status(status).json({ error: status >= 500 ? 'Something went wrong on the server' : err.message, ...(err.tooManyDevices && { tooManyDevices: true }) });
   });
   return app;
 }

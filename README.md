@@ -17,7 +17,7 @@ npm install
 npm start
 ```
 
-It prints the addresses to use. Open the "This PC" address in a browser and **create the account straight away**: the first person to open a new server creates the owner account.
+It prints the addresses to use. Open the "This PC" address in a browser and **create an account**.
 
 ### Automatic start
 
@@ -35,10 +35,12 @@ To use a server running on this PC instead, open its address in the phone's brow
 
 ## Accounts
 
-- The first account is the owner. After that, anyone can tap **Create account** on the login page. Each account has its own separate people, loans and payments.
-- The owner sees the list of accounts in **Profile > All accounts**, and can set a new password there when someone forgets it, or delete an account with its loans.
-- **Forgot password?** on the login page uses the server's `SETUP_CODE`. Keep that code private: it can reset any account.
-- One internet connection can create at most 10 accounts an hour.
+- Anyone can tap **Create account** on the login page. All accounts are equal, and each has its own separate people, loans and payments. No account can see or change another.
+- A new account gets a **recovery code**, shown once. **Forgot password?** asks for it. A new code can be made in **Profile**.
+- An account made before recovery codes existed can use the server's `SETUP_CODE` in its place until it makes one.
+- An account can be logged in on at most 5 devices of any kind. **Profile > Devices** lists them and can log one out.
+- To add a device without typing the password: on a logged-in device use **Profile > Devices > Link a device**, and on the new one **Link with QR code**. The code works once, for 2 minutes.
+- There is no limit on the number of accounts, but one internet connection can create at most 30 an hour.
 
 ## iPhone, Windows and Mac
 
@@ -54,7 +56,7 @@ In Chrome and Edge the install icon appears only on the server PC itself (`http:
 
 Follow [deploy/RENDER.md](deploy/RENDER.md) for free hosting with Render and Neon. For your own Ubuntu server there is also [deploy/GOOGLE-CLOUD.md](deploy/GOOGLE-CLOUD.md); that script has not been tested from start to finish yet. Do not open the plain `http://` address to the internet, because the password and data would travel unprotected.
 
-Settings (environment variables): `PORT` (4000), `HOST` (`0.0.0.0`), `DB_FILE` (`server/data/interest.db`), `TIME_ZONE` (`Asia/Kolkata`), `DATABASE_URL` (PostgreSQL; replaces `DB_FILE`), `SETUP_CODE` (needed to create the owner account and for a forgotten password).
+Settings (environment variables): `PORT` (4000), `HOST` (`0.0.0.0`), `DB_FILE` (`server/data/interest.db`), `TIME_ZONE` (`Asia/Kolkata`), `DATABASE_URL` (PostgreSQL; replaces `DB_FILE`), `SETUP_CODE` (only for resetting accounts that have no recovery code).
 
 ## How interest is worked out
 
@@ -73,11 +75,13 @@ Settings (environment variables): `PORT` (4000), `HOST` (`0.0.0.0`), `DB_FILE` (
 
 ## Backup
 
-In a browser on the computer, log in as the owner and use **Profile > Download full backup**. It contains the data of all accounts. Or stop the server and copy `server/data/interest.db`. That one file is all the data, including ID photos, so keep copies private. To restore it, stop the server and put it back as `server/data/interest.db`.
+In a browser on a computer, each user can download their own loans with **Profile > Download all loans**.
+
+Whoever runs the server can save everything, including the data of all accounts and ID photos, so keep the file private. On this PC, for the online database: in `server/`, run `npm run backup:neon -- "C:\path\to\folder"` (it uses the address in `.env.local`). For the local database, stop the server and copy `server/data/interest.db`; to restore it, put it back in the same place.
 
 ## Other tasks
 
-- Forgot the password on a server without a setup code: in `server/`, run `npm run reset-password -- "new password"`. Add a username at the end for an account other than the owner.
+- Lost both password and recovery code: whoever runs the server can run, in `server/`, `npm run reset-password -- "new password" "username"`. First make sure it is really that person asking.
 - Run the tests: in `server/`, run `npm test`.
 - Rebuild the APK: in `mobile/`, run `npm install` once, then `powershell -ExecutionPolicy Bypass -File build-apk.ps1`. For an update, first raise `versionCode` in `mobile/android/app/build.gradle`.
 - Keep `mobile/android/interest-book.jks` and `mobile/android/keystore.properties` safe and private. Without them, a new APK cannot update the installed app.

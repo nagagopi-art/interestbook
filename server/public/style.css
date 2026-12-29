@@ -102,3 +102,5 @@ button:disabled { opacity: .6; }
 .pw button { position: absolute; top: 0; right: 0; width: 48px; height: 100%; min-height: 0; margin: 0; padding: 0; display: grid; place-items: center; background: none; border: 0; color: var(--ink); cursor: pointer; }
 .pw svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .btn.plain + .btn.plain { margin-top: 12px; }
+.notice { display: flex; justify-content: space-between; font-weight: 600; color: var(--brand); text-decoration: none; }
+#qr svg { display: block; width: min(100%, 280px); height: auto; margin: 12px auto; border-radius: 8px; }

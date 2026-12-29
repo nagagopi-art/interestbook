@@ -1,5 +1,5 @@
-// Usage: npm run reset-password -- "new password"              (owner)
-//        npm run reset-password -- "new password" "username"   (another login)
+// Usage: npm run reset-password -- "new password"              (the first account)
+//        npm run reset-password -- "new password" "username"   (another account)
 import { openDb } from './db.js';
 import { hashPassword } from './auth.js';
 import { DATABASE } from './config.js';

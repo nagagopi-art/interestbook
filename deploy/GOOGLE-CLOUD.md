@@ -34,7 +34,7 @@ tar xzf interest-book.tar.gz && sudo bash interest-book/setup.sh
 
 After a few minutes it prints your address, like `https://34-56-78-90.sslip.io`.
 
-To keep the loans already saved on the PC: in the PC version open **Profile > Download full backup**, rename the file to `interest.db`, upload it too, and run this instead. The PC username and password then work online.
+To keep the loans already saved on the PC: stop the PC server, upload `server/data/interest.db` too, and run this instead. The PC username and password then work online.
 
 ```
 tar xzf interest-book.tar.gz && mv interest.db interest-book/ && sudo bash interest-book/setup.sh
@@ -50,7 +50,7 @@ After moving online, enter loans only there. The PC version is a separate copy, 
 
 ## Looking after it
 
-- **Backups:** the server saves a copy every day and keeps 14, but they are on the same disk. Once a week, open the address on a computer and use **Profile > Download full backup**. Keep that file private; it contains the ID photos.
+- **Backups:** the server saves a copy every day and keeps 14, but they are on the same disk. Once a week, copy the newest one to another computer. Keep it private; it contains the loans and ID photos of all accounts.
 - **Own web address:** the free `sslip.io` address depends on an outside service. For business use, a paid domain is more dependable. Point it to the server's IP, then run `sudo bash interest-book/setup.sh loans.yourdomain.in`.
 - **Update the app:** run `bash deploy/make-package.sh` on the PC, upload the new file and repeat the first command in step 2. Accounts and data are kept.
 - **Forgot the password:**

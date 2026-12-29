@@ -14,5 +14,5 @@ services:
         value: 22.19.0
       - key: DATABASE_URL # Neon connection string; Render asks for it
         sync: false
-      - key: SETUP_CODE # a secret you choose, at least 8 characters; needed once to create the account
+      - key: SETUP_CODE # a secret you choose, at least 8 characters; only resets accounts without a recovery code
         sync: false

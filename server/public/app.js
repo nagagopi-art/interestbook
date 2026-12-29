@@ -8,7 +8,7 @@ if (IN_APP && localStorage.server) {
   localStorage.removeItem('server');
 }
 
-const VERSION = '1.6';
+const VERSION = '1.7';
 
 const store = {
   get token() { return localStorage.token || ''; },
@@ -60,7 +60,7 @@ async function api(path, method, body) {
     localStorage.removeItem('token');
     render();
   }
-  if (!res.ok) throw new Error(data.error || 'The server gave an unexpected answer');
+  if (!res.ok) throw Object.assign(new Error(data.error || 'The server gave an unexpected answer'), { tooManyDevices: data.tooManyDevices });
   return data;
 }
 
@@ -129,57 +129,149 @@ const lines = (rows) => `<dl>${rows.filter(Boolean).map(([k, v, cls = '']) => `<
 
 // ---------- before login ----------
 async function loginPage() {
-  show('Interest Book', '<div class="card soft">Connecting…</div>');
-  const { needsSetup, needsSetupCode, canReset } = await api('/status');
   show('Interest Book', `
     <div class="brand"><img src="icon.svg" alt=""><h2>Interest Book</h2><div class="soft">Loans, interest and payments in one place</div></div>
     <form class="card">
-      <h2 style="margin-top:0">${needsSetup ? 'Create your account' : 'Log in'}</h2>
-      ${needsSetup ? '<p class="soft">This is the owner account, which looks after the server.</p>' : ''}
+      <h2 style="margin-top:0">Log in</h2>
       <div class="err"></div>
       <label>Username<input name="username" autocomplete="username" autocapitalize="off" required></label>
-      <label>Password<input name="password" type="password" minlength="${needsSetup ? 8 : 1}" autocomplete="${needsSetup ? 'new-password' : 'current-password'}" required></label>
-      ${needsSetup && needsSetupCode ? '<label>Setup code (the SETUP_CODE you chose for the server)<input name="setupCode" type="password" autocomplete="off" autocapitalize="off" required></label>' : ''}
-      <button type="submit">${needsSetup ? 'Create account' : 'Log in'}</button>
+      <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+      <button type="submit">Log in</button>
     </form>
-    ${needsSetup ? '' : '<a class="btn plain" href="#/signup">Create account</a>'}
-    ${!needsSetup && canReset ? '<a class="btn plain" href="#/forgot">Forgot password?</a>' : ''}`);
+    <a class="btn plain" href="#/link">Link with QR code</a>
+    <a class="btn plain" href="#/signup">Create account</a>
+    <a class="btn plain" href="#/forgot">Forgot password?</a>`);
   onSubmit($('form'), async (f) => {
-    localStorage.token = (await api(needsSetup ? '/setup' : '/login', 'POST', f)).token;
+    const login = (more) => api('/login', 'POST', { ...f, ...more });
+    localStorage.token = (await login().catch((e) => {
+      if (!e.tooManyDevices || !confirm('This account is already logged in on 5 devices. Log out all of them and log in here?')) throw e;
+      return login({ logoutOthers: true });
+    })).token;
     go('#/');
   });
+}
+
+// The code is shown only once, so the user must say it is saved before going on.
+function showRecoveryCode(code, next) {
+  $('#nav').hidden = true;
+  show('Your recovery code', `
+    <div class="card">
+      <p>Write this down or take a screenshot, and keep it private:</p>
+      <p id="code" style="font-size:1.5rem;font-weight:700;letter-spacing:.04em;text-align:center;user-select:all">${esc(code)}</p>
+      <p class="soft">It is the only way to get back in if you forget your password. It is shown only now. Any older code no longer works.</p>
+      <label style="display:flex;gap:10px;align-items:center"><input id="saved" type="checkbox" style="width:22px;min-height:22px;margin:0">I have saved my code</label>
+      <button id="next" disabled>Continue</button>
+    </div>`);
+  $('#saved').onchange = (e) => { $('#next').disabled = !e.target.checked; };
+  onClick('#next', next);
+}
+
+const loadScript = (src) => new Promise((ok, fail) => {
+  if ($(`script[src="${src}"]`)) return ok();
+  const el = Object.assign(document.createElement('script'), { src, onload: ok });
+  el.onerror = () => { el.remove(); fail(new Error('Could not load a part of the app. Try again.')); };
+  document.head.append(el);
+});
+
+// On the new device: scan the QR code shown by a device that is already logged in.
+async function linkPage(code) {
+  const link = async (value) => {
+    const { token, username } = await api('/link', 'POST', { code: value });
+    localStorage.token = token;
+    toast(`Logged in as ${username}`);
+    leave('#/');
+  };
+  show('Link this device', `
+    ${code ? '' : `<div class="card">
+      <p class="soft">On the device that is already logged in, open Profile > Devices > Link a device. Then point this camera at the QR code.</p>
+      <video id="cam" playsinline muted style="display:block;width:100%;max-height:50vh;border-radius:8px;background:#000"></video>
+      <p class="soft" id="camState">Starting the camera…</p>
+    </div>`}
+    <form class="card">
+      <div class="err"></div>
+      ${code ? '<p>This logs this device in to the account that showed you the QR code. Continue only if you or someone you trust made it.</p>' : ''}
+      <label>${code ? 'Code' : 'Or type the code shown under the QR code'}<input name="code" value="${esc(code)}" autocomplete="off" autocapitalize="characters" required></label>
+      <button type="submit">Link this device</button>
+    </form>`, { back: '#/' });
+  onSubmit($('form'), (f) => link(f.code));
+  if (code) return;
+  const video = $('#cam');
+  let stream;
+  try {
+    if (!navigator.mediaDevices) throw new Error();
+    [stream] = await Promise.all([navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } }), loadScript('vendor/jsQR.js')]);
+    if (!video.isConnected) return stream.getTracks().forEach((t) => t.stop());
+    video.srcObject = stream;
+    await video.play();
+    $('#camState').textContent = 'Looking for the QR code…';
+  } catch {
+    stream?.getTracks().forEach((t) => t.stop());
+    if (video.isConnected) {
+      video.hidden = true;
+      video.style.display = 'none';
+      $('#camState').textContent = 'The camera cannot be used here. Allow the camera, or type the code below.';
+    }
+    return;
+  }
+  const canvas = document.createElement('canvas');
+  const pen = canvas.getContext('2d', { willReadFrequently: true });
+  let busy = false;
+  const timer = setInterval(async () => {
+    if (!video.isConnected) {
+      clearInterval(timer);
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    if (busy || !video.videoWidth) return;
+    const scale = Math.min(1, 640 / Math.max(video.videoWidth, video.videoHeight));
+    canvas.width = video.videoWidth * scale;
+    canvas.height = video.videoHeight * scale;
+    pen.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const text = window.jsQR(pen.getImageData(0, 0, canvas.width, canvas.height).data, canvas.width, canvas.height)?.data;
+    const found = /#\/link\/([A-Z0-9-]+)$/.exec(text ?? '')?.[1];
+    if (!found) return;
+    busy = true;
+    $('#camState').textContent = 'Linking…';
+    try {
+      await link(found);
+    } catch (e) {
+      if ($('#camState')) $('#camState').textContent = e.message;
+      setTimeout(() => { busy = false; }, 3000);
+    }
+  }, 250);
 }
 
 function signupPage() {
   show('Create account', `
     <form class="card">
-      <p class="soft">You get your own private book of loans. Other users cannot see it. The app's owner can reset passwords and keeps backups of all data.</p>
+      <p class="soft">You get your own private book of loans. Other users cannot see it.</p>
       <div class="err"></div>
       <label>Username<input name="username" autocomplete="username" autocapitalize="off" required></label>
       <label>Password (at least 8 characters)<input name="password" type="password" minlength="8" autocomplete="new-password" required></label>
       <button type="submit">Create account</button>
     </form>`, { back: '#/' });
   onSubmit($('form'), async (f) => {
-    localStorage.token = (await api('/signup', 'POST', f)).token;
-    toast('Account created');
-    leave('#/');
+    const made = await api('/signup', 'POST', f);
+    localStorage.token = made.token;
+    showRecoveryCode(made.recoveryCode, () => leave('#/'));
   });
 }
 
 function forgotPage() {
   show('Forgot password', `
     <form class="card">
-      <p class="soft">Ask the app's owner to set a new password for you. If you are the owner, use the server's setup code here.</p>
+      <p class="soft">Enter the recovery code you saved when you created your account. You will get a new one.</p>
       <div class="err"></div>
       <label>Username<input name="username" autocomplete="username" autocapitalize="off" required></label>
-      <label>Setup code<input name="setupCode" type="password" autocomplete="off" autocapitalize="off" required></label>
+      <label>Recovery code<input name="recoveryCode" type="password" autocomplete="off" autocapitalize="off" required></label>
       <label>New password (at least 8 characters)<input name="newPassword" type="password" minlength="8" autocomplete="new-password" required></label>
       <button type="submit">Set new password</button>
     </form>`, { back: '#/' });
   onSubmit($('form'), async (f) => {
-    localStorage.token = (await api('/forgot', 'POST', f)).token;
+    const done = await api('/forgot', 'POST', f);
+    localStorage.token = done.token;
     toast('Password changed');
-    leave('#/');
+    showRecoveryCode(done.recoveryCode, () => leave('#/'));
   });
 }
 
@@ -188,6 +280,7 @@ async function homePage() {
   const [{ totals: t, counts, overdue, recent }, me] = await Promise.all([api('/dashboard'), api('/me')]);
   return () => show(me.business || 'Interest Book', `
     ${me.fullName ? `<p class="soft">Welcome, ${esc(me.fullName)}</p>` : ''}
+    ${me.devices > 1 ? `<a class="card notice" href="#/devices">This account is logged in on ${me.devices} devices <span aria-hidden="true">›</span></a>` : ''}
     <div class="card hero">
       <div class="soft">Total still to collect</div>
       <div class="big num">${inr(t.totalDue)}</div>
@@ -569,7 +662,7 @@ async function settingsPage() {
     show('Profile', `
       <a class="card who" href="#/profile">
         <span class="avatar" aria-hidden="true">${esc(initials(me))}</span>
-        <span><b>${esc(me.fullName || me.username)}</b><span class="soft">${me.business ? esc(me.business) + '<br>' : ''}${me.fullName ? esc(me.username) + '<br>' : ''}${me.isOwner ? 'Owner' : 'Member'}</span></span>
+        <span><b>${esc(me.fullName || me.username)}</b><span class="soft">${me.business ? esc(me.business) + '<br>' : ''}${me.fullName ? esc(me.username) : ''}</span></span>
         <span class="soft">Edit</span>
       </a>
       <h2>Theme</h2>
@@ -578,13 +671,13 @@ async function settingsPage() {
       </div>
       <h2>Account</h2>
       <div class="list menu">
+        <a href="#/devices">Devices (${me.devices} of 5)</a>
         <a href="#/password">Change password</a>
-        ${me.isOwner ? `<a href="#/logins">All accounts (${me.logins.length})</a>` : ''}
+        <a href="#/recovery">${me.hasRecoveryCode ? 'New recovery code' : 'Create a recovery code'}</a>
         ${IN_APP ? '' : '<button id="csv">Download all loans (Excel / CSV)</button>'}
-        ${!IN_APP && me.isOwner ? '<button id="backup">Download full backup (all accounts)</button>' : ''}
       </div>
       <button class="danger" id="out" style="margin-top:20px">Log out</button>
-      ${me.isOwner ? '' : '<p style="text-align:center;margin-top:16px"><a class="soft" href="#/delete">Delete my account</a></p>'}
+      <p style="text-align:center;margin-top:16px"><a class="soft" href="#/delete">Delete my account</a></p>
       <p class="soft" style="text-align:center;margin-top:16px">Interest Book ${VERSION}</p>`);
     onClick('[data-theme-choice]', (b) => {
       const v = b.dataset.themeChoice;
@@ -607,7 +700,6 @@ async function settingsPage() {
       setTimeout(() => URL.revokeObjectURL(a.href), 10000);
     };
     onClick('#csv', () => download('/export.csv', `loans-${today()}.csv`));
-    onClick('#backup', () => download('/backup', `interest-${today()}.db`));
     onClick('#out', async () => {
       await api('/logout', 'POST').catch(() => {});
       localStorage.removeItem('token');
@@ -653,40 +745,79 @@ async function passwordPage() {
   };
 }
 
-async function loginsPage() {
-  const me = await api('/me');
-  return () => show('All accounts', `
-    <p class="soft">People create their own accounts on the login page. Each has its own separate loans. Tap one to reset its password or delete it.</p>
-    <div class="list">${me.logins.map((l) => {
-      const row = `<span class="l"><b>${esc(l.name || l.username)}</b><span class="soft">${l.name ? esc(l.username) + ' · ' : ''}${l.loans} ${l.loans === 1 ? 'loan' : 'loans'}</span></span>
-        <span class="r soft">${l.id === 1 ? 'Owner' : 'Manage'}</span>`;
-      return l.id === 1 ? `<div>${row}</div>` : `<a href="#/login/${l.id}">${row}</a>`;
-    }).join('')}</div>`, { back: '#/settings' });
+async function devicesPage() {
+  const { devices, max } = await api('/devices');
+  const when = (ms) => (ms ? new Date(ms).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : 'before this update');
+  return () => {
+    show('Devices', `
+      <p class="soft">This account is logged in on ${devices.length} of ${max} devices. If you do not know one, log it out and change your password.</p>
+      <div class="list">${devices.map((d) => `<div><span class="l"><b>${esc(d.name)}</b><span class="soft">${d.current ? 'This device' : `Last used: ${when(d.lastSeen)}`}</span></span>
+        ${d.current ? '' : `<button class="danger small" data-device="${esc(d.id)}">Log out</button>`}</div>`).join('')}</div>
+      ${devices.length < max ? '<a class="btn" style="margin-top:12px" href="#/linkdevice">Link a device</a>' : `<p class="soft" style="margin-top:12px">You have reached ${max} devices. Log one out to link another.</p>`}`, { back: '#/settings' });
+    onClick('[data-device]', async (b) => {
+      if (!confirm('Log out this device?')) return;
+      await api(`/devices/${b.dataset.device}`, 'DELETE');
+      toast('Device logged out');
+      render();
+    });
+  };
 }
 
-// Owner only: look after one account.
-async function loginAdminPage(id) {
-  const l = (await api('/me')).logins.find((x) => x.id === Number(id) && x.id !== 1);
-  if (!l) throw new Error('Account not found');
+// On the logged-in device: show the QR code and wait until the other device has used it.
+async function showLinkPage() {
+  await loadScript('vendor/qrcode.js');
+  const before = (await api('/devices')).devices.map((d) => d.id);
+  const { code, seconds } = await api('/devices/link', 'POST');
   return () => {
-    show(l.username, `
+    const qr = window.qrcode(0, 'M');
+    qr.addData(`${SERVER}/#/link/${code}`);
+    qr.make();
+    show('Link a device', `
+      <div class="card" style="text-align:center">
+        <p>On the other device, open Interest Book and tap <b>Link with QR code</b> on the login page.</p>
+        <div id="qr">${qr.createSvgTag({ cellSize: 6, margin: 24, scalable: true })}</div>
+        <p style="font-size:1.4rem;font-weight:700;letter-spacing:.06em" id="linkcode">${esc(code)}</p>
+        <p class="soft" id="left"></p>
+      </div>
+      <p class="soft">Whoever scans this can open your account. Do not send it to anyone.</p>`, { back: '#/devices' });
+    const box = $('#qr');
+    const end = Date.now() + seconds * 1000;
+    let asking = false;
+    const timer = setInterval(async () => {
+      if (!box.isConnected) return clearInterval(timer);
+      const left = Math.ceil((end - Date.now()) / 1000);
+      if (left <= 0) {
+        clearInterval(timer);
+        box.innerHTML = '<button id="again">Show a new code</button>';
+        $('#linkcode').textContent = '';
+        $('#left').textContent = 'This code is too old.';
+        return onClick('#again', render);
+      }
+      $('#left').textContent = `Works once, for ${left} more seconds`;
+      if (asking || left % 3) return;
+      asking = true;
+      const added = await api('/devices').then((x) => x.devices.find((d) => !before.includes(d.id)), () => null);
+      asking = false;
+      if (added && box.isConnected) {
+        clearInterval(timer);
+        toast(`${added.name} is linked`);
+        leave('#/devices');
+      }
+    }, 1000);
+  };
+}
+
+async function recoveryPage() {
+  return () => {
+    show('Recovery code', `
       <form class="card">
-        <p class="soft">Set a new password if this person forgot it. They are logged out everywhere. First make sure it is really them asking.</p>
+        <p class="soft">With this code you can choose a new password if you forget yours. Making a new code cancels the old one.</p>
         <div class="err"></div>
-        ${newPassword('New password (at least 8 characters)')}
-        <button type="submit">Set new password</button>
-      </form>
-      <button class="danger" id="del">Delete account</button>`, { back: '#/logins' });
+        <label>Your password<input name="password" type="password" autocomplete="current-password" required></label>
+        <button type="submit">Show a new code</button>
+      </form>`, { back: '#/settings' });
     onSubmit($('form'), async (f) => {
-      await api(`/logins/${l.id}/password`, 'PUT', f);
-      toast('Password changed');
-      leave('#/logins');
-    });
-    onClick('#del', async () => {
-      if (!confirm(`Delete the account ${l.username} and everything in it: ${loanCount(l.loans)}, people and ID proofs? This cannot be undone.`)) return;
-      await api(`/logins/${l.id}?loans=${l.loans}`, 'DELETE');
-      toast('Account deleted');
-      leave('#/logins');
+      showRecoveryCode((await api('/me/recovery-code', 'POST', f)).recoveryCode, () => leave('#/settings'));
     });
   };
 }
@@ -698,7 +829,7 @@ async function deletePage() {
     show('Delete my account', `
       <form class="card">
         <p>This deletes your account and everything in it: <b>${loanCount(loans)}</b>, people and ID proofs. It cannot be undone.</p>
-        <p class="soft">Backups the owner already made may still contain your data.</p>
+        <p class="soft">Backups of the server made earlier may still contain your data.</p>
         <div class="err"></div>
         <label>Your password<input name="password" type="password" autocomplete="current-password" required></label>
         <button type="submit" class="danger">Delete my account</button>
@@ -720,7 +851,7 @@ const NAV = [
   ['#/people', 'People', '<circle cx="9" cy="8" r="4"/><path d="M2 20c0-4 3-6 7-6s7 2 7 6M16 4a4 4 0 010 8M18 14c3 1 4 3 4 6"/>'],
   ['#/settings', 'Profile', '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="10" r="3"/><path d="M6.5 19c1-3 3-4 5.5-4s4.5 1 5.5 4"/>'],
 ];
-const ROUTES = { '': homePage, loans: loansPage, loan: loanPage, pay: payPage, new: loanFormPage, edit: loanFormPage, people: peoplePage, person: personPage, proof: proofPage, settings: settingsPage, login: loginAdminPage, logins: loginsPage, profile: profilePage, password: passwordPage, delete: deletePage };
+const ROUTES = { '': homePage, loans: loansPage, loan: loanPage, pay: payPage, new: loanFormPage, edit: loanFormPage, people: peoplePage, person: personPage, proof: proofPage, settings: settingsPage, recovery: recoveryPage, devices: devicesPage, linkdevice: showLinkPage, profile: profilePage, password: passwordPage, delete: deletePage };
 
 let current = 0;
 async function render() {
@@ -730,7 +861,7 @@ async function render() {
   const nav = $('#nav');
   nav.hidden = true;
   try {
-    if (!store.token) return await (name === 'forgot' ? forgotPage() : name === 'signup' ? signupPage() : loginPage());
+    if (!store.token) return await (name === 'forgot' ? forgotPage() : name === 'link' ? linkPage(id) : name === 'signup' ? signupPage() : loginPage());
     nav.innerHTML = NAV.map(([href, text, icon]) =>
       `<a href="${href}" ${href === `#/${name}` ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg>${text}</a>`).join('');
     nav.hidden = false;

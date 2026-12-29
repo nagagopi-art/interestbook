@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
 import EmbeddedPostgres from 'embedded-postgres';
-import { openDb, copyAll } from '../src/db.js';
+import { openDb, copyAll, saveCopy } from '../src/db.js';
 import { createApp } from '../src/app.js';
+import { deviceName } from '../src/auth.js';
 
 const freePort = () => new Promise((resolve) => {
   const s = createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
@@ -56,9 +57,9 @@ async function upgradeTest(newDb, reopen) {
   });
   for (let i = 0; i < 2; i++) {
     db = await reopen(db);
-    assert.deepEqual({ ...(await db.get('SELECT * FROM accounts')) }, { id: 1, username: 'me@example.com', password: 'hash', full_name: '', business: '', phone: '' });
-    assert.deepEqual({ ...(await db.get('SELECT * FROM logins')) }, { token_hash: 'abc', account_id: 1, expires_at: 9999999999999 });
-    assert.equal((await db.get('SELECT * FROM borrowers')).account_id, 1, 'old records belong to the owner');
+    assert.deepEqual({ ...(await db.get('SELECT * FROM accounts')) }, { id: 1, username: 'me@example.com', password: 'hash', full_name: '', business: '', phone: '', recovery: '' });
+    assert.deepEqual({ ...(await db.get('SELECT * FROM logins')) }, { token_hash: 'abc', account_id: 1, expires_at: 9999999999999, device: '', added_at: 0, last_seen: 0 });
+    assert.equal((await db.get('SELECT * FROM borrowers')).account_id, 1, 'old records belong to the first account');
   }
 }
 // Version 1.5 allowed only accounts 1 to 5; everything must survive removing that limit.
@@ -74,7 +75,7 @@ async function limitTest(newDb, reopen) {
       INSERT INTO logins VALUES ('abc', 1, 99), ('def', 5, 98);
       INSERT INTO borrowers (account_id, name) VALUES (5, 'Kept');`);
   });
-  const read = async () => JSON.stringify([await db.all('SELECT * FROM accounts WHERE id < 6 ORDER BY id'), await db.all('SELECT * FROM logins ORDER BY token_hash'), await db.all('SELECT * FROM borrowers')]);
+  const read = async () => JSON.stringify([await db.all('SELECT id, username, password, full_name, business, phone FROM accounts WHERE id < 6 ORDER BY id'), await db.all('SELECT token_hash, account_id, expires_at FROM logins ORDER BY token_hash'), await db.all('SELECT * FROM borrowers')]);
   const before = await read();
   for (let i = 0; i < 2; i++) {
     db = await reopen(db);
@@ -85,6 +86,19 @@ async function limitTest(newDb, reopen) {
   await db.run('DELETE FROM accounts WHERE id = 5');
   assert.equal((await db.get('SELECT COUNT(*) AS n FROM logins')).n, 1, 'deleting an account still ends its logins');
 }
+test('device names', () => {
+  const W = 'AppleWebKit/537.36 (KHTML, like Gecko)', A = 'AppleWebKit/605.1.15 (KHTML, like Gecko)';
+  for (const [name, ua] of [
+    ['App on SM-X200', `Mozilla/5.0 (Linux; Android 14; SM-X200 Build/UP1A; wv) ${W} Version/4.0 Chrome/131.0 Safari/537.36`],
+    ['Chrome on Android phone', `Mozilla/5.0 (Linux; Android 10; K) ${W} Chrome/131.0.0.0 Mobile Safari/537.36`],
+    ['Chrome on Android tablet', `Mozilla/5.0 (Linux; Android 10; K) ${W} Chrome/131.0.0.0 Safari/537.36`],
+    ['Safari on iPhone', `Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) ${A} Version/18.1 Mobile/15E148 Safari/604.1`],
+    ['Safari on Mac or iPad', `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) ${A} Version/18.1 Safari/605.1.15`],
+    ['Chrome on Mac', `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) ${W} Chrome/131.0.0.0 Safari/537.36`],
+    ['Edge on Windows', `Mozilla/5.0 (Windows NT 10.0; Win64; x64) ${W} Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0`],
+    ['Unknown device', ''],
+  ]) assert.equal(deviceName({ headers: { 'user-agent': ua } }), name);
+});
 test('upgrade on SQLite', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'ib-up-'));
   const file = join(dir, 'x.db');
@@ -107,7 +121,7 @@ test('api on PostgreSQL', async (t) => apiTest(t, await startPostgres(t)));
 
 async function apiTest(t, newDb) {
   const db = await newDb();
-  const app = createApp(db, { now: () => new Date('2026-04-01T06:00:00Z'), setupCode: 'open-sesame' });
+  const app = createApp(db, { now: () => new Date('2026-04-01T06:00:00Z'), setupCode: 'open-sesame', signupsPerHour: 10 });
   const server = app.listen(0);
   t.after(() => { server.close(); server.closeAllConnections(); });
   await new Promise((r) => server.once('listening', r));
@@ -123,10 +137,10 @@ async function apiTest(t, newDb) {
   };
 
   assert.equal((await call('GET', '/loans')).status, 401);
-  assert.equal((await call('POST', '/setup', { username: 'raju', password: 'short', setupCode: 'open-sesame' })).status, 400);
-  assert.equal((await call('POST', '/setup', { username: 'raju', password: 'password1' })).status, 403, 'setup code needed');
-  token = (await call('POST', '/setup', { username: 'raju', password: 'password1', setupCode: 'open-sesame' })).body.token;
-  assert.equal((await call('POST', '/setup', { username: 'x', password: 'password1' })).status, 409);
+  assert.equal((await call('POST', '/signup', { username: 'raju', password: 'short' })).status, 400);
+  const first = (await call('POST', '/signup', { username: 'raju', password: 'password1' })).body;
+  token = first.token;
+  assert.match(first.recoveryCode, /^([A-Z2-9]{4}-){2}[A-Z2-9]{4}$/);
   assert.equal((await call('POST', '/login', { username: 'raju', password: 'nope' })).status, 401);
   assert.equal((await call('POST', '/login', { username: 'Raju', password: 'password1' })).status, 200);
   assert.equal((await call('GET', '/status', null, { Origin: 'http://localhost' })).headers.get('access-control-allow-origin'), 'http://localhost');
@@ -194,18 +208,16 @@ async function apiTest(t, newDb) {
   assert.equal((await call('DELETE', `/loans/${loan.id}`)).status, 200);
   assert.equal((await call('DELETE', `/borrowers/${loan.borrowerId}`)).status, 200);
 
-  assert.equal((await call('GET', '/backup', null, { Authorization: '' })).status, 401);
   await call('POST', '/loans', { borrower: { name: 'Copy' }, principal: 1234.56, rateType: 'daily', rate: 0.1, startDate: '2026-03-01' });
   const many = await Promise.all(Array.from({ length: 8 }, (_, i) => call('POST', '/loans', { borrower: { name: `P${i}` }, principal: 10, rateType: 'fixed', fixedInterest: 1, startDate: '2026-03-01' })));
   assert.ok(many.every((m) => m.status === 201), 'loans saved at the same moment');
   const race = await Promise.all([1, 2, 3].map(() => call('POST', `/loans/${many[0].body.id}/payments`, { date: '2026-04-01', amount: 11 })));
   assert.deepEqual(race.map((x) => x.status).sort(), [201, 400, 400], 'the same money cannot be collected twice');
 
-  // Download a backup, then load it into a new database of the same kind.
-  const raw = await fetch(`http://localhost:${server.address().port}/api/backup`, { headers: { Authorization: `Bearer ${token}` } });
+  // Save a backup, then load it into a new database of the same kind.
   const dir = mkdtempSync(join(tmpdir(), 'ib-test-'));
   const file = join(dir, 'b.db');
-  writeFileSync(file, Buffer.from(await raw.arrayBuffer()));
+  await saveCopy(db, file);
   const backup = await openDb({ file });
   const fresh = await newDb();
   await copyAll(backup, fresh);
@@ -221,7 +233,7 @@ async function apiTest(t, newDb) {
   assert.ok((await db.get('SELECT MAX(expires_at) AS e FROM logins')).e > Date.now() + 360 * 86400000, 'using the app renews the login');
 
   // Anyone can create an account, and each has its own separate loans.
-  const owner = token;
+  const firstToken = token;
   token = '';
   const signUp = (username, password = 'password9') => call('POST', '/signup', { username, password });
   assert.equal((await signUp('Raju')).status, 400, 'name taken');
@@ -229,27 +241,24 @@ async function apiTest(t, newDb) {
   assert.equal((await signUp('')).status, 400);
   token = (await signUp('guest')).body.token;
   assert.deepEqual((await call('GET', '/loans')).body, [], 'starts empty');
-  assert.equal((await call('GET', '/backup')).status, 403);
   assert.equal((await call('POST', '/loans', { principal: 5, rateType: 'fixed', fixedInterest: 1, startDate: '2026-03-01', borrower: { name: 'Guest person' } })).status, 201);
   assert.equal((await call('POST', '/me/delete', { password: 'wrong', loans: 1 })).status, 400);
   assert.equal((await call('POST', '/me/delete', { password: 'password9', loans: 0 })).status, 409, 'must know what is lost');
   assert.equal((await call('POST', '/me/delete', { password: 'password9', loans: 1 })).status, 200);
   assert.equal((await call('GET', '/loans')).status, 401, 'account is gone');
   assert.equal((await db.get("SELECT COUNT(*) AS n FROM borrowers WHERE name = 'Guest person'")).n, 0);
-  token = owner;
-  assert.equal((await call('POST', '/me/delete', { password: 'password1', loans: 9 })).status, 403);
-  assert.deepEqual((await call('GET', '/me')).body.logins, [{ id: 1, username: 'raju', name: '', loans: 9 }]);
+  token = firstToken;
   const made = await Promise.all(['a', 'b', 'c', 'd', 'e', 'f'].map((n) => signUp(`staff-${n}`)));
   assert.deepEqual(made.map((m) => m.status), Array(6).fill(201), 'more than 5 accounts, made at the same time');
   const more = [];
-  for (let i = 0; i < 4; i++) more.push((await signUp(`more-${i}`)).status);
-  assert.deepEqual(more, [201, 201, 201, 429], 'at most 10 an hour from one place');
-  const staff = (await call('GET', '/me')).body.logins[1];
+  for (let i = 0; i < 3; i++) more.push((await signUp(`more-${i}`)).status);
+  assert.deepEqual(more, [201, 201, 429], 'at most 10 an hour from one place');
+  const staff = { username: 'staff-a' };
   token = (await call('POST', '/login', { username: staff.username, password: 'password9' })).body.token;
   const staffToken = token;
-  // A new login starts empty and cannot reach the owner's records in any way.
+  // A new login starts empty and cannot reach another account's records in any way.
   const mine = { l: many[1].body, pay: null, proof: null };
-  token = owner;
+  token = firstToken;
   mine.pay = (await call('POST', `/loans/${mine.l.id}/payments`, { date: '2026-04-01', amount: 1 })).body.payments[0].id;
   mine.proof = (await call('POST', `/borrowers/${mine.l.borrowerId}/proofs`, { type: 'pan', number: 'ABCPD1234E', photo: jpeg })).body.proofs[0].id;
   const before = JSON.stringify([(await call('GET', `/loans/${mine.l.id}`)).body, (await call('GET', `/borrowers/${mine.l.borrowerId}`)).body]);
@@ -264,40 +273,86 @@ async function apiTest(t, newDb) {
     ['POST', `${P}/phone-verify`, { code: '1' }], ['POST', `${P}/proofs`, { type: 'pan', number: 'ABCPD1234E' }],
     ['GET', `/proofs/${mine.proof}/photo`], ['DELETE', `/proofs/${mine.proof}`], ['POST', '/loans', { ...loanBody, borrowerId: mine.l.borrowerId }]])
     assert.equal((await call(m, u, b)).status, 404, `another login must not ${m} ${u}`);
-  token = owner;
+  token = firstToken;
   assert.equal(JSON.stringify([(await call('GET', L)).body, (await call('GET', P)).body]), before, 'nothing changed');
   token = staffToken;
   const own = await call('POST', '/loans', { ...loanBody, borrower: { name: 'Staff person' } });
   assert.equal(own.status, 201);
   assert.equal((await call('GET', '/loans')).body.length, 1);
-  token = owner;
-  assert.ok(!(await call('GET', '/loans')).body.some((x) => x.borrowerName === 'Staff person'), 'the owner sees only their own list');
+  token = firstToken;
+  assert.ok(!(await call('GET', '/loans')).body.some((x) => x.borrowerName === 'Staff person'), 'each sees only their own list');
   token = staffToken;
   assert.equal((await call('PUT', '/me', { fullName: ' Ravi K ' })).status, 200);
-  assert.deepEqual((await call('GET', '/me')).body, { username: staff.username, fullName: 'Ravi K', business: '', phone: '', isOwner: false, logins: [] });
-  for (const [m, p2, b] of [['DELETE', '/logins/3'], ['PUT', '/logins/3/password', { newPassword: 'password9' }], ['GET', '/backup']])
-    assert.equal((await call(m, p2, b)).status, 403, `${m} ${p2} is for the owner`);
-  token = owner;
-  assert.equal((await call('DELETE', '/logins/1')).status, 404, 'the owner cannot be deleted');
-  assert.equal((await call('PUT', `/logins/${staff.id}/password`, { newPassword: 'password10' })).status, 200);
-  assert.equal((await call('GET', '/loans', null, { Authorization: `Bearer ${staffToken}` })).status, 401, 'logged out by the reset');
-  token = (await call('POST', '/login', { username: staff.username, password: 'password10' })).body.token;
-  const second = token;
-  token = owner;
-  assert.equal((await call('DELETE', `/logins/${staff.id}`)).status, 409, 'warns that loans will be lost');
-  const ownerLoans = (await call('GET', '/loans')).body.length;
-  assert.equal((await call('DELETE', `/logins/${staff.id}?loans=1`)).status, 200);
-  assert.equal((await call('GET', '/loans')).body.length, ownerLoans);
-  assert.equal((await db.get("SELECT COUNT(*) AS n FROM borrowers WHERE name = 'Staff person'")).n, 0);
-  assert.equal((await call('GET', '/loans', null, { Authorization: `Bearer ${second}` })).status, 401, 'deleted logins stop working');
+  assert.deepEqual((await call('GET', '/me')).body, { username: staff.username, fullName: 'Ravi K', business: '', phone: '', hasRecoveryCode: true, devices: 2 });
+  // Nobody has power over other accounts, not even the first one.
+  token = firstToken;
+  for (const [m, u, b] of [['GET', '/logins'], ['DELETE', '/logins/3'], ['PUT', '/logins/3/password', { newPassword: 'password9' }], ['GET', '/backup'], ['POST', '/setup', {}]])
+    assert.equal((await call(m, u, b)).status, 404, `${m} ${u} does not exist`);
+  assert.ok(!JSON.stringify((await call('GET', '/me')).body).includes('staff'));
 
-  // Forgot password.
-  assert.equal((await call('GET', '/status')).body.canReset, true);
-  assert.equal((await call('POST', '/forgot', { username: 'raju', newPassword: 'password1', setupCode: 'wrong' })).status, 403);
-  assert.equal((await call('POST', '/forgot', { username: 'nobody', newPassword: 'password1', setupCode: 'open-sesame' })).status, 400);
-  assert.equal((await call('POST', '/forgot', { username: 'raju', newPassword: 'short', setupCode: 'open-sesame' })).status, 400);
-  token = (await call('POST', '/forgot', { username: 'Raju', newPassword: 'password1', setupCode: 'open-sesame' })).body.token;
-  assert.equal((await call('GET', '/loans', null, { Authorization: `Bearer ${owner}` })).status, 401, 'old logins end');
+  // Devices: at most 5 per account, linked with a password or a code.
+  const phone = 'Mozilla/5.0 (Linux; Android 15; Pixel 7 Build/AP3A.1; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0 Mobile Safari/537.36';
+  const windows = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
+  const as = (bearer, method, path, body, ua = windows) => call(method, path, body, { Authorization: bearer ? `Bearer ${bearer}` : '', 'User-Agent': ua });
+  const mainB = made[1].body.token, tokenC = made[2].body.token;
+  const makeLink = async () => (await as(mainB, 'POST', '/devices/link')).body.code;
+  const oldCode = await makeLink();
+  const linkCode = await makeLink();
+  assert.match(linkCode, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+  assert.equal((await as('', 'POST', '/link', { code: oldCode })).status, 403, 'only the newest code works');
+  const race2 = await Promise.all([1, 2, 3].map(() => as('', 'POST', '/link', { code: linkCode.toLowerCase() }, phone)));
+  assert.deepEqual(race2.map((x) => x.status).sort(), [200, 403, 403], 'a code works once');
+  const linked = race2.find((x) => x.status === 200).body;
+  assert.equal(linked.username, 'staff-b');
+  let list = (await as(linked.token, 'GET', '/devices')).body;
+  assert.equal(list.max, 5);
+  assert.deepEqual(list.devices.map((d) => [d.name, d.current]).at(-1), ['App on Pixel 7', true]);
+  assert.equal((await as(mainB, 'GET', '/me')).body.devices, 2);
+  assert.equal((await as(tokenC, 'GET', '/devices')).body.devices.length, 1, 'other accounts are not affected');
+  assert.equal((await as(tokenC, 'DELETE', `/devices/${list.devices.at(-1).id}`)).status, 404, "cannot log out another account's device");
+  const loginB = (more) => as('', 'POST', '/login', { username: 'staff-b', password: 'password9', ...more });
+  const spare = await makeLink();
+  const tries = await Promise.all([1, 2, 3, 4, 5].map(() => loginB()));
+  assert.deepEqual(tries.map((x) => x.status).sort(), [200, 200, 200, 409, 409], 'at most 5 devices, even at the same moment');
+  assert.equal(tries.find((x) => x.status === 409).body.tooManyDevices, true);
+  assert.equal((await as('', 'POST', '/link', { code: spare })).status, 409, 'a code cannot pass the limit');
+  assert.equal((await as(mainB, 'POST', '/devices/link')).status, 409);
+  assert.equal((await as(mainB, 'DELETE', `/devices/${list.devices.at(-1).id}`)).status, 200);
+  assert.equal((await as(linked.token, 'GET', '/loans')).status, 401, 'that device is logged out');
+  assert.equal((await loginB()).status, 200, 'there is room again');
+  assert.equal((await loginB({ logoutOthers: true, password: 'wrong' })).status, 401);
+  assert.equal((await as(mainB, 'GET', '/loans')).status, 200, 'a wrong password logs nobody out');
+  const only = await loginB({ logoutOthers: true });
+  assert.equal((await as(only.body.token, 'GET', '/devices')).body.devices.length, 1);
+  assert.equal((await as(mainB, 'GET', '/loans')).status, 401);
+
+  // Forgot password: only with the account's own code.
+  const forgot = (username, recoveryCode, newPassword = 'password1') => call('POST', '/forgot', { username, recoveryCode, newPassword });
+  const staffCode = made[0].body.recoveryCode;
+  assert.equal((await forgot('raju', staffCode)).status, 403, "another account's code");
+  assert.equal((await forgot('raju', 'open-sesame')).status, 403, 'the setup code cannot open an account that has its own code');
+  assert.equal((await forgot('nobody', staffCode)).status, 403);
+  assert.equal((await forgot('raju', '')).status, 403);
+  assert.equal((await forgot('raju', first.recoveryCode, 'short')).status, 400);
+  const reset = await forgot('Raju', ` ${first.recoveryCode.toLowerCase().replaceAll('-', ' ')} `);
+  assert.equal(reset.status, 200);
+  assert.equal((await call('GET', '/loans')).status, 401, 'old logins end');
+  assert.equal((await call('GET', '/loans', null, { Authorization: `Bearer ${staffToken}` })).status, 200, 'others stay logged in');
+  token = '';
+  assert.equal((await call('POST', '/login', { username: 'raju', password: 'password1' })).status, 200);
+  assert.equal((await forgot('raju', first.recoveryCode)).status, 403, 'a code works once');
+  token = reset.body.token;
+  assert.equal((await call('POST', '/me/recovery-code', { password: 'wrong' })).status, 400);
+  const fresh2 = (await call('POST', '/me/recovery-code', { password: 'password1' })).body.recoveryCode;
+  assert.equal((await forgot('raju', reset.body.recoveryCode)).status, 403, 'a new code cancels the old one');
+  // An account from before recovery codes can still use the setup code, once.
+  await db.run("UPDATE accounts SET recovery = '' WHERE username = 'raju'");
+  assert.equal((await forgot('raju', '')).status, 403);
+  assert.equal((await forgot('raju', fresh2)).status, 403);
+  const viaSetup = await forgot('raju', 'open-sesame');
+  assert.equal(viaSetup.status, 200);
+  assert.equal((await forgot('raju', 'open-sesame')).status, 403);
+  token = viaSetup.body.token;
 
   const old = token;
   token = (await call('PUT', '/password', { currentPassword: 'password1', newPassword: 'password2' })).body.token;

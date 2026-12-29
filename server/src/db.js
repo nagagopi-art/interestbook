@@ -7,18 +7,22 @@ import { dirname } from 'node:path';
 
 const schema = (t) => `
   CREATE TABLE IF NOT EXISTS accounts (
-    id INTEGER PRIMARY KEY,                  -- 1 is the owner, who looks after the server
+    id INTEGER PRIMARY KEY,                  -- every account is equal and separate
     username TEXT NOT NULL,
     password TEXT NOT NULL,
     full_name TEXT NOT NULL DEFAULT '',
     business TEXT NOT NULL DEFAULT '',
-    phone TEXT NOT NULL DEFAULT ''
+    phone TEXT NOT NULL DEFAULT '',
+    recovery TEXT NOT NULL DEFAULT ''        -- hash of the recovery code; empty until one is made
   );
   CREATE UNIQUE INDEX IF NOT EXISTS accounts_username ON accounts(LOWER(username));
   CREATE TABLE IF NOT EXISTS logins (
     token_hash TEXT PRIMARY KEY,
     account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-    expires_at BIGINT NOT NULL
+    expires_at BIGINT NOT NULL,
+    device TEXT NOT NULL DEFAULT '',         -- for example "Chrome on Windows"
+    added_at BIGINT NOT NULL DEFAULT 0,
+    last_seen BIGINT NOT NULL DEFAULT 0
   );
   CREATE TABLE IF NOT EXISTS borrowers (
     id ${t.id},
@@ -88,8 +92,15 @@ async function upgrade(q, kind) {
   else if ((await q.get("SELECT sql FROM sqlite_master WHERE name = 'accounts'")).sql.includes('BETWEEN 1 AND 5')) {
     const logins = await q.all('SELECT token_hash, account_id, expires_at FROM logins');
     await q.exec('DROP TABLE logins; DROP INDEX accounts_username; ALTER TABLE accounts RENAME TO accounts_old;' + SQLITE_SCHEMA);
-    await q.exec('INSERT INTO accounts SELECT * FROM accounts_old; DROP TABLE accounts_old;');
+    await q.exec('INSERT INTO accounts (id, username, password, full_name, business, phone) SELECT id, username, password, full_name, business, phone FROM accounts_old; DROP TABLE accounts_old;');
     for (const l of logins) await q.run('INSERT INTO logins (token_hash, account_id, expires_at) VALUES (?, ?, ?)', ...Object.values(l));
+  }
+
+  for (const [table, column, type] of [['accounts', 'recovery', "TEXT NOT NULL DEFAULT ''"], ['logins', 'device', "TEXT NOT NULL DEFAULT ''"],
+    ['logins', 'added_at', 'BIGINT NOT NULL DEFAULT 0'], ['logins', 'last_seen', 'BIGINT NOT NULL DEFAULT 0']]) {
+    if (kind === 'postgres') await q.run(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${column} ${type}`);
+    else if (!(await q.all(`SELECT name FROM pragma_table_info('${table}')`)).some((c) => c.name === column))
+      await q.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
   }
 
   const old = await q.get(kind === 'postgres' ? "SELECT to_regclass('public.users') AS name" : "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'users'");
