@@ -156,7 +156,7 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', now =
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 'loopback'); // online, Caddy on the same machine passes on the visitor's address
-  app.get('/healthz', (_req, res) => res.send('ok')); // no database, so checks do not keep Neon awake
+  app.get('/healthz', (_req, res) => res.type('text').send(`ok ${(process.env.RENDER_GIT_COMMIT ?? '').slice(0, 7)}`.trim())); // no database, so checks do not keep Neon awake
   // The APK runs from a localhost origin inside the phone.
   app.use('/api', (req, res, next) => {
     if (['http://localhost', 'https://localhost'].includes(req.headers.origin)) {

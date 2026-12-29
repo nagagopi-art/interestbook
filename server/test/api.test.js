@@ -151,6 +151,10 @@ async function apiTest(t, newDb) {
   await backup.close();
   rmSync(dir, { recursive: true, force: true });
 
+  await db.run('UPDATE sessions SET expires_at = ?', Date.now() + 60000);
+  assert.equal((await call('GET', '/loans')).status, 200);
+  assert.ok((await db.get('SELECT MAX(expires_at) AS e FROM sessions')).e > Date.now() + 360 * 86400000, 'using the app renews the login');
+
   const old = token;
   token = (await call('PUT', '/password', { currentPassword: 'password1', newPassword: 'password2' })).body.token;
   assert.equal((await call('GET', '/loans')).status, 200);

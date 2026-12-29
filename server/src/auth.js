@@ -1,6 +1,7 @@
 import { randomBytes, scryptSync, timingSafeEqual, createHash } from 'node:crypto';
 
-const SESSION_MS = 90 * 86400000;
+const DAY = 86400000;
+const SESSION_MS = 365 * DAY; // counted from the last use, so people stay logged in until they log out
 const sha = (s) => createHash('sha256').update(s).digest('hex');
 
 export function hashPassword(password) {
@@ -20,7 +21,13 @@ export async function createSession(db) {
   return token;
 }
 
-export const validSession = async (db, token) =>
-  !!(await db.get('SELECT 1 AS ok FROM sessions WHERE token_hash = ? AND expires_at > ?', sha(token), Date.now()));
+export async function validSession(db, token) {
+  const s = await db.get('SELECT expires_at FROM sessions WHERE token_hash = ? AND expires_at > ?', sha(token), Date.now());
+  if (!s) return false;
+  // Renew at most once a day, to save database writes.
+  if (s.expires_at < Date.now() + SESSION_MS - DAY)
+    await db.run('UPDATE sessions SET expires_at = ? WHERE token_hash = ?', Date.now() + SESSION_MS, sha(token));
+  return true;
+}
 
 export const endSession = (db, token) => db.run('DELETE FROM sessions WHERE token_hash = ?', sha(token));
