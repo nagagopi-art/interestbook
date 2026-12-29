@@ -6,17 +6,23 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 const schema = (t) => `
-  CREATE TABLE IF NOT EXISTS users (
-    id INTEGER PRIMARY KEY CHECK (id = 1),   -- one owner account
+  CREATE TABLE IF NOT EXISTS accounts (
+    id INTEGER PRIMARY KEY CHECK (id BETWEEN 1 AND 5),   -- 1 is the owner; at most 5 logins
     username TEXT NOT NULL,
-    password TEXT NOT NULL
+    password TEXT NOT NULL,
+    full_name TEXT NOT NULL DEFAULT '',
+    business TEXT NOT NULL DEFAULT '',
+    phone TEXT NOT NULL DEFAULT ''
   );
-  CREATE TABLE IF NOT EXISTS sessions (
+  CREATE UNIQUE INDEX IF NOT EXISTS accounts_username ON accounts(LOWER(username));
+  CREATE TABLE IF NOT EXISTS logins (
     token_hash TEXT PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
     expires_at BIGINT NOT NULL
   );
   CREATE TABLE IF NOT EXISTS borrowers (
     id ${t.id},
+    account_id INTEGER NOT NULL DEFAULT 1,   -- whose records these are; loans, payments and proofs follow the person
     name TEXT NOT NULL,
     phone TEXT NOT NULL DEFAULT '',
     address TEXT NOT NULL DEFAULT ''
@@ -61,7 +67,27 @@ const schema = (t) => `
     verified_on TEXT
   );`;
 
-export const openDb = ({ file, url }) => (url ? openPostgres(url) : openSqlite(file));
+export async function openDb({ file, url }) {
+  const db = await (url ? openPostgres(url) : openSqlite(file));
+  await db.tx((q) => upgrade(q, db.kind));
+  return db;
+}
+
+// Databases made before there were several logins had one user in "users" and its logins in "sessions".
+async function upgrade(q, kind) {
+  const columns = kind === 'postgres'
+    ? await q.all("SELECT column_name AS name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'borrowers'")
+    : await q.all("SELECT name FROM pragma_table_info('borrowers')");
+  if (!columns.some((c) => c.name === 'account_id')) await q.run('ALTER TABLE borrowers ADD COLUMN account_id INTEGER NOT NULL DEFAULT 1');
+  await q.run('CREATE INDEX IF NOT EXISTS borrowers_account ON borrowers(account_id)');
+
+  const old = await q.get(kind === 'postgres' ? "SELECT to_regclass('public.users') AS name" : "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'users'");
+  if (!old?.name) return;
+  await q.run('INSERT INTO accounts (id, username, password) SELECT id, username, password FROM users WHERE NOT EXISTS (SELECT 1 FROM accounts)');
+  await q.run('INSERT INTO logins (token_hash, account_id, expires_at) SELECT token_hash, 1, expires_at FROM sessions WHERE EXISTS (SELECT 1 FROM accounts WHERE id = 1)');
+  await q.run('DROP TABLE sessions');
+  await q.run('DROP TABLE users');
+}
 
 async function openSqlite(file) {
   const { DatabaseSync } = await import('node:sqlite');
@@ -142,12 +168,12 @@ async function openPostgres(url) {
   return { kind: 'postgres', ...on(pool), tx, close: () => pool.end() };
 }
 
-// Copies everything except login sessions into an empty database of either kind.
+// Copies everything except who is logged in into an empty database of either kind.
 export async function copyAll(from, to) {
   await from.tx((src) => to.tx(async (dst) => {
-    if (await dst.get('SELECT 1 AS x FROM users') || await dst.get('SELECT 1 AS x FROM borrowers'))
+    if (await dst.get('SELECT 1 AS x FROM accounts') || await dst.get('SELECT 1 AS x FROM borrowers'))
       throw new Error('The target database already has data');
-    for (const table of ['users', 'borrowers', 'loans', 'payments', 'proofs', 'phone_checks']) {
+    for (const table of ['accounts', 'borrowers', 'loans', 'payments', 'proofs', 'phone_checks']) {
       const key = table === 'phone_checks' ? 'borrower_id' : 'id';
       let last = 0;
       for (;;) {
@@ -160,7 +186,7 @@ export async function copyAll(from, to) {
         }
         last = rows.at(-1)[key];
       }
-      if (to.kind === 'postgres' && !['users', 'phone_checks'].includes(table) && last)
+      if (to.kind === 'postgres' && !['accounts', 'phone_checks'].includes(table) && last)
         await dst.get('SELECT setval(pg_get_serial_sequence(?, ?), ?)', table, 'id', last);
     }
   }));

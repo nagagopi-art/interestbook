@@ -17,7 +17,7 @@ npm install
 npm start
 ```
 
-It prints the addresses to use. Open the "This PC" address in a browser and **create the account straight away**: the first person to open a new server creates the only account.
+It prints the addresses to use. Open the "This PC" address in a browser and **create the account straight away**: the first person to open a new server creates the owner account.
 
 ### Automatic start
 
@@ -29,11 +29,15 @@ On this PC a shortcut in the Windows Startup folder ("Interest Book Server") run
 
 ## Use the phone app
 
-1. Copy `InterestBook.apk` to the phone and open it. Allow installing from this source if asked.
-2. Connect the phone to the same Wi-Fi as the PC.
-3. Type the "Phone app" address that the server printed, for example `http://192.168.0.10:4000`.
+Copy `InterestBook.apk` to the phone, open it and log in. Allow installing from this source if asked. The app always uses the online server; its address is `SERVER` in `server/public/app.js`, and changing it means building a new APK.
 
-If it cannot connect, allow Node.js through Windows Firewall for private networks. The PC must be on with the server running.
+To use a server running on this PC instead, open its address in the phone's browser on the same Wi-Fi.
+
+## Logins
+
+- There can be 5 logins: the owner and 4 more. Each has its own separate people, loans and payments.
+- The owner adds them in **Profile > Logins**, and can also set a new password or delete a login there. Deleting a login deletes its loans.
+- **Forgot password?** on the login page asks for the server's `SETUP_CODE`. Keep that code private: it can reset any login.
 
 ## iPhone, Windows and Mac
 
@@ -49,7 +53,7 @@ In Chrome and Edge the install icon appears only on the server PC itself (`http:
 
 Follow [deploy/RENDER.md](deploy/RENDER.md) for free hosting with Render and Neon. For your own Ubuntu server there is also [deploy/GOOGLE-CLOUD.md](deploy/GOOGLE-CLOUD.md); that script has not been tested from start to finish yet. Do not open the plain `http://` address to the internet, because the password and data would travel unprotected.
 
-Settings (environment variables): `PORT` (4000), `HOST` (`0.0.0.0`), `DB_FILE` (`server/data/interest.db`), `TIME_ZONE` (`Asia/Kolkata`), `DATABASE_URL` (PostgreSQL; replaces `DB_FILE`), `SETUP_CODE` (needed once to create the account).
+Settings (environment variables): `PORT` (4000), `HOST` (`0.0.0.0`), `DB_FILE` (`server/data/interest.db`), `TIME_ZONE` (`Asia/Kolkata`), `DATABASE_URL` (PostgreSQL; replaces `DB_FILE`), `SETUP_CODE` (needed to create the owner account and for a forgotten password).
 
 ## How interest is worked out
 
@@ -68,11 +72,11 @@ Settings (environment variables): `PORT` (4000), `HOST` (`0.0.0.0`), `DB_FILE` (
 
 ## Backup
 
-In a browser on the computer, use **Settings > Download full backup**. Or stop the server and copy `server/data/interest.db`. That one file is all the data, including ID photos, so keep copies private. To restore it, stop the server and put it back as `server/data/interest.db`.
+In a browser on the computer, log in as the owner and use **Profile > Download full backup**. It contains the data of all logins. Or stop the server and copy `server/data/interest.db`. That one file is all the data, including ID photos, so keep copies private. To restore it, stop the server and put it back as `server/data/interest.db`.
 
 ## Other tasks
 
-- Forgot the password: in `server/`, run `npm run reset-password -- "new password"`.
+- Forgot the password on a server without a setup code: in `server/`, run `npm run reset-password -- "new password"`. Add a username at the end for a login other than the owner.
 - Run the tests: in `server/`, run `npm test`.
 - Rebuild the APK: in `mobile/`, run `npm install` once, then `powershell -ExecutionPolicy Bypass -File build-apk.ps1`. For an update, first raise `versionCode` in `mobile/android/app/build.gradle`.
 - Keep `mobile/android/interest-book.jks` and `mobile/android/keystore.properties` safe and private. Without them, a new APK cannot update the installed app.

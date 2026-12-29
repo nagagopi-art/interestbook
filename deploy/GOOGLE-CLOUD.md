@@ -34,7 +34,7 @@ tar xzf interest-book.tar.gz && sudo bash interest-book/setup.sh
 
 After a few minutes it prints your address, like `https://34-56-78-90.sslip.io`.
 
-To keep the loans already saved on the PC: in the PC version open **Settings > Download full backup**, rename the file to `interest.db`, upload it too, and run this instead. The PC username and password then work online.
+To keep the loans already saved on the PC: in the PC version open **Profile > Download full backup**, rename the file to `interest.db`, upload it too, and run this instead. The PC username and password then work online.
 
 ```
 tar xzf interest-book.tar.gz && mv interest.db interest-book/ && sudo bash interest-book/setup.sh
@@ -44,13 +44,13 @@ This only works the first time, before the server has data of its own.
 
 ## 3. Connect the phones
 
-In the app: **Settings > Change server**, type the `https://` address, and log in. iPhone, Windows and Mac: open the same address in the browser.
+For the Android app, put the `https://` address in `SERVER` in `server/public/app.js` and build a new APK. iPhone, Windows and Mac: open the same address in the browser.
 
 After moving online, enter loans only there. The PC version is a separate copy, and the two do not sync.
 
 ## Looking after it
 
-- **Backups:** the server saves a copy every day and keeps 14, but they are on the same disk. Once a week, open the address on a computer and use **Settings > Download full backup**. Keep that file private; it contains the ID photos.
+- **Backups:** the server saves a copy every day and keeps 14, but they are on the same disk. Once a week, open the address on a computer and use **Profile > Download full backup**. Keep that file private; it contains the ID photos.
 - **Own web address:** the free `sslip.io` address depends on an outside service. For business use, a paid domain is more dependable. Point it to the server's IP, then run `sudo bash interest-book/setup.sh loans.yourdomain.in`.
 - **Update the app:** run `bash deploy/make-package.sh` on the PC, upload the new file and repeat the first command in step 2. Accounts and data are kept.
 - **Forgot the password:**

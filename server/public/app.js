@@ -1,15 +1,16 @@
 // Runs both in the browser (served by the Node server) and inside the Android app.
 const IN_APP = !!window.Capacitor?.isNativePlatform?.();
 
-const ONLINE_SERVER = 'https://interest-book.onrender.com';
-// Phones set up before the app went online still point to the PC.
-if (IN_APP && localStorage.server === 'http://192.168.0.132:4000') {
+const SERVER = IN_APP ? 'https://interest-book.onrender.com' : location.origin;
+// Older app versions let people choose a server. A login from another server is useless here.
+if (IN_APP && localStorage.server) {
+  if (localStorage.server !== SERVER) localStorage.removeItem('token');
   localStorage.removeItem('server');
-  localStorage.removeItem('token');
 }
 
+const VERSION = '1.5';
+
 const store = {
-  get server() { return IN_APP ? localStorage.server || ONLINE_SERVER : location.origin; },
   get token() { return localStorage.token || ''; },
 };
 
@@ -33,19 +34,19 @@ function toast(msg, ms = 2500) {
   toastTimer = setTimeout(() => $('#toast').classList.remove('on'), ms);
 }
 
-async function request(path, { method = 'GET', body, server = store.server, seconds = 100 } = {}) {
+async function request(path, { method = 'GET', body, seconds = 100 } = {}) {
   let res;
   // A free online server sleeps when unused and needs about a minute to start.
   const slow = setTimeout(() => toast('The server is waking up. This can take a minute…', 90000), 4000);
   try {
-    res = await fetch(`${server}/api${path}`, {
+    res = await fetch(`${SERVER}/api${path}`, {
       method,
       headers: { ...(body && { 'Content-Type': 'application/json' }), ...(store.token && { Authorization: `Bearer ${store.token}` }) },
       body: body && JSON.stringify(body),
       signal: AbortSignal.timeout(seconds * 1000),
     });
   } catch {
-    throw new Error('Cannot reach the server. Check that it is running and that you are connected.');
+    throw new Error('Cannot reach the server. Check your internet connection and try again.');
   } finally {
     clearTimeout(slow);
     if ($('#toast').textContent.startsWith('The server is waking')) $('#toast').classList.remove('on');
@@ -71,10 +72,30 @@ const leave = (hash) => { if (previous === hash) history.back(); else location.r
 function show(title, html, { back, action = '' } = {}) {
   $('#top').innerHTML = `<div class="bar">${back ? `<a href="${back}" aria-label="Back">←</a>` : ''}<h1>${esc(title)}</h1>${action}</div>`;
   $('#page').innerHTML = html;
+  document.querySelectorAll('#page input[type=password]').forEach(addEye);
   scrollTo(0, 0);
 }
 
 // Wires a form: shows errors in its .err box and blocks double taps.
+const EYE = '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>';
+// Puts a show/hide button in a password box. The password starts hidden.
+function addEye(input) {
+  input.setAttribute('aria-label', input.parentElement.textContent.trim());
+  const box = document.createElement('span');
+  box.className = 'pw';
+  input.replaceWith(box);
+  const eye = document.createElement('button');
+  eye.type = 'button';
+  const draw = () => {
+    const hidden = input.type === 'password';
+    eye.setAttribute('aria-label', hidden ? 'Show password' : 'Hide password');
+    eye.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${EYE}${hidden ? '' : '<path d="M3 3l18 18"/>'}</svg>`;
+  };
+  eye.onclick = () => { input.type = input.type === 'password' ? 'text' : 'password'; draw(); };
+  draw();
+  box.append(input, eye);
+}
+
 function onSubmit(form, handler) {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -107,64 +128,65 @@ const loanList = (loans, empty) => (loans.length ? `<div class="list">${loans.ma
 const lines = (rows) => `<dl>${rows.filter(Boolean).map(([k, v, cls = '']) => `<div class="${cls}"><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>`;
 
 // ---------- before login ----------
-function serverPage() {
-  show('Connect to server', `
-    <form class="card">
-      <p class="soft">This is the online server. Change it only if you use your own.</p>
-      <div class="err"></div>
-      <label>Server address<input name="server" inputmode="url" autocapitalize="off" autocorrect="off" required
-        placeholder="http://192.168.0.10:4000" value="${esc(store.server)}"></label>
-      <button type="submit">Connect</button>
-    </form>`);
-  onSubmit($('form'), async ({ server }) => {
-    let url = server.trim().replace(/\/+$/, '');
-    if (!/^https?:\/\//i.test(url)) url = 'http://' + url;
-    const res = await request('/status', { server: url });
-    const info = await res.json().catch(() => ({}));
-    if (info.app !== 'interest-book') throw new Error('That address is not an Interest Book server');
-    if (url !== store.server) localStorage.removeItem('token'); // never send a login to a different server
-    localStorage.server = url;
-    go('#/');
-  });
-}
-
 async function loginPage() {
   show('Interest Book', '<div class="card soft">Connecting…</div>');
-  const { needsSetup, needsSetupCode } = await api('/status');
+  const { needsSetup, needsSetupCode, canReset } = await api('/status');
   show('Interest Book', `
+    <div class="brand"><img src="icon.svg" alt=""><h2>Interest Book</h2><div class="soft">Loans, interest and payments in one place</div></div>
     <form class="card">
       <h2 style="margin-top:0">${needsSetup ? 'Create your account' : 'Log in'}</h2>
-      ${needsSetup ? '<p class="soft">This is the only account. Keep the password safe.</p>' : ''}
+      ${needsSetup ? '<p class="soft">This is the owner account. It can add more logins later.</p>' : ''}
       <div class="err"></div>
       <label>Username<input name="username" autocomplete="username" autocapitalize="off" required></label>
       <label>Password<input name="password" type="password" minlength="${needsSetup ? 8 : 1}" autocomplete="${needsSetup ? 'new-password' : 'current-password'}" required></label>
-      ${needsSetup && needsSetupCode ? '<label>Setup code (the SETUP_CODE you chose for the server)<input name="setupCode" autocomplete="off" autocapitalize="off" required></label>' : ''}
+      ${needsSetup && needsSetupCode ? '<label>Setup code (the SETUP_CODE you chose for the server)<input name="setupCode" type="password" autocomplete="off" autocapitalize="off" required></label>' : ''}
       <button type="submit">${needsSetup ? 'Create account' : 'Log in'}</button>
     </form>
-    ${IN_APP ? '<a class="btn plain" href="#/server">Change server</a>' : ''}`);
+    ${!needsSetup && canReset ? '<a class="btn plain" href="#/forgot">Forgot password?</a>' : ''}`);
   onSubmit($('form'), async (f) => {
     localStorage.token = (await api(needsSetup ? '/setup' : '/login', 'POST', f)).token;
     go('#/');
   });
 }
 
+function forgotPage() {
+  show('Forgot password', `
+    <form class="card">
+      <p class="soft">You need the server's setup code. The owner has it. If you are not the owner, you can also ask the owner to set a new password for you.</p>
+      <div class="err"></div>
+      <label>Username<input name="username" autocomplete="username" autocapitalize="off" required></label>
+      <label>Setup code<input name="setupCode" type="password" autocomplete="off" autocapitalize="off" required></label>
+      <label>New password (at least 8 characters)<input name="newPassword" type="password" minlength="8" autocomplete="new-password" required></label>
+      <button type="submit">Set new password</button>
+    </form>`, { back: '#/' });
+  onSubmit($('form'), async (f) => {
+    localStorage.token = (await api('/forgot', 'POST', f)).token;
+    toast('Password changed');
+    leave('#/');
+  });
+}
+
 // ---------- pages ----------
 async function homePage() {
-  const { totals: t, counts, overdue, recent } = await api('/dashboard');
-  return () => show('Interest Book', `
-    <div class="card">
+  const [{ totals: t, counts, overdue, recent }, me] = await Promise.all([api('/dashboard'), api('/me')]);
+  return () => show(me.business || 'Interest Book', `
+    ${me.fullName ? `<p class="soft">Welcome, ${esc(me.fullName)}</p>` : ''}
+    <div class="card hero">
       <div class="soft">Total still to collect</div>
       <div class="big num">${inr(t.totalDue)}</div>
       <div class="soft">${inr(t.principalDue)} principal + ${inr(t.interestDue)} interest</div>
     </div>
+    <div class="tiles">
+      <div class="card"><span class="soft">Total given</span><b>${inr(t.principal)}</b></div>
+      <div class="card"><span class="soft">Total received</span><b>${inr(t.totalReceived)}</b></div>
+      <div class="card"><span class="soft">Interest earned</span><b class="good">${inr(t.interestReceived)}</b></div>
+      <div class="card"><span class="soft">Open loans</span><b>${counts.active + counts.overdue}</b></div>
+    </div>
     <div class="card">${lines([
-      ['Total given', inr(t.principal)],
-      ['Total received back', inr(t.totalReceived)],
       ['Principal received', inr(t.principalReceived)],
-      ['Interest received (your earning)', `<span class="good">${inr(t.interestReceived)}</span>`],
       ['Total interest so far', inr(t.interestTotal)],
       t.discount > 0 && ['Discount given', inr(t.discount)],
-      ['Loans', `${counts.active + counts.overdue} open, ${counts.closed} closed`],
+      ['Closed loans', counts.closed],
     ])}</div>
     ${overdue.length ? `<h2 class="bad">Past return date (${overdue.length})</h2>${loanList(overdue)}` : ''}
     <h2>Latest loans</h2>
@@ -519,25 +541,43 @@ async function personPage(id) {
   };
 }
 
+const newPassword = (label) => `<label>${label}<input name="newPassword" type="password" minlength="8" autocomplete="new-password" required></label>`;
+
+const initials = (me) => (me.fullName || me.username).split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
+
 async function settingsPage() {
+  const me = await api('/me');
   return () => {
-    show('Settings', `
-      <form class="card">
-        <h2 style="margin-top:0">Change password</h2>
-        <div class="err"></div>
-        <label>Current password<input name="currentPassword" type="password" autocomplete="current-password" required></label>
-        <label>New password<input name="newPassword" type="password" minlength="8" autocomplete="new-password" required></label>
-        <button type="submit" class="plain">Change password</button>
-      </form>
-      <div class="stack">
-        ${IN_APP ? `<p class="soft">Server: ${esc(store.server)}</p><a class="btn plain" href="#/server">Change server</a>`
-          : '<button class="plain" id="csv">Download all loans (Excel / CSV)</button><button class="plain" id="backup">Download full backup</button>'}
-        <button class="danger" id="out">Log out</button>
-      </div>`);
-    onSubmit($('form'), async (f) => {
-      localStorage.token = (await api('/password', 'PUT', f)).token;
-      $('form').reset();
-      toast('Password changed');
+    const theme = localStorage.theme || '';
+    show('Profile', `
+      <a class="card who" href="#/profile">
+        <span class="avatar" aria-hidden="true">${esc(initials(me))}</span>
+        <span><b>${esc(me.fullName || me.username)}</b><span class="soft">${me.business ? esc(me.business) + '<br>' : ''}${me.fullName ? esc(me.username) + '<br>' : ''}${me.isOwner ? 'Owner' : 'Member'}</span></span>
+        <span class="soft">Edit</span>
+      </a>
+      <h2>Theme</h2>
+      <div class="segments" role="group" aria-label="Theme">
+        ${[['', 'Automatic'], ['light', 'Light'], ['dark', 'Dark']].map(([v, n]) => `<button type="button" data-theme-choice="${v}" aria-pressed="${v === theme}">${n}</button>`).join('')}
+      </div>
+      <h2>Account</h2>
+      <div class="list menu">
+        <a href="#/password">Change password</a>
+        ${me.isOwner ? `<a href="#/logins">Logins (${me.logins.length} of ${me.maxLogins})</a>` : ''}
+        ${IN_APP ? '' : '<button id="csv">Download all loans (Excel / CSV)</button>'}
+        ${!IN_APP && me.isOwner ? '<button id="backup">Download full backup (all logins)</button>' : ''}
+      </div>
+      <button class="danger" id="out" style="margin-top:20px">Log out</button>
+      <p class="soft" style="text-align:center;margin-top:16px">Interest Book ${VERSION}</p>`);
+    onClick('[data-theme-choice]', (b) => {
+      const v = b.dataset.themeChoice;
+      if (v) {
+        localStorage.theme = v;
+        document.documentElement.dataset.theme = v;
+      } else {
+        localStorage.removeItem('theme');
+        delete document.documentElement.dataset.theme;
+      }
+      document.querySelectorAll('[data-theme-choice]').forEach((x) => x.setAttribute('aria-pressed', x === b));
     });
     const download = async (path, name) => {
       const res = await request(path, { seconds: 900 });
@@ -558,15 +598,94 @@ async function settingsPage() {
   };
 }
 
+async function profilePage() {
+  const me = await api('/me');
+  return () => {
+    show('Edit profile', `
+      <form class="card">
+        <div class="who" style="margin-bottom:18px"><span class="avatar" aria-hidden="true">${esc(initials(me))}</span><span><b>${esc(me.username)}</b><span class="soft">Username (cannot be changed)</span></span></div>
+        <div class="err"></div>
+        <label>Full name<input name="fullName" value="${esc(me.fullName)}" maxlength="100" autocomplete="name"></label>
+        <label>Business name<input name="business" value="${esc(me.business)}" maxlength="100" autocomplete="organization" placeholder="Shown at the top of Home"></label>
+        <label>Phone<input name="phone" type="tel" value="${esc(me.phone)}" maxlength="30" autocomplete="tel"></label>
+        <button type="submit">Save profile</button>
+      </form>`, { back: '#/settings' });
+    onSubmit($('form'), async (f) => {
+      await api('/me', 'PUT', f);
+      toast('Profile saved');
+      leave('#/settings');
+    });
+  };
+}
+
+async function passwordPage() {
+  return () => {
+    show('Change password', `
+      <form class="card">
+        <div class="err"></div>
+        <label>Current password<input name="currentPassword" type="password" autocomplete="current-password" required></label>
+        ${newPassword('New password (at least 8 characters)')}
+        <button type="submit">Change password</button>
+      </form>`, { back: '#/settings' });
+    onSubmit($('form'), async (f) => {
+      localStorage.token = (await api('/password', 'PUT', f)).token;
+      toast('Password changed');
+      leave('#/settings');
+    });
+  };
+}
+
+async function loginsPage() {
+  const me = await api('/me');
+  return () => show('Logins', `
+    <p class="soft">Each login has its own separate loans and people. ${me.logins.length} of ${me.maxLogins} used.</p>
+    <div class="list">${me.logins.map((l) => {
+      const row = `<span class="l"><b>${esc(l.name || l.username)}</b><span class="soft">${l.name ? esc(l.username) + ' · ' : ''}${l.loans} ${l.loans === 1 ? 'loan' : 'loans'}</span></span>
+        <span class="r soft">${l.id === 1 ? 'Owner' : 'Manage'}</span>`;
+      return l.id === 1 ? `<div>${row}</div>` : `<a href="#/login/${l.id}">${row}</a>`;
+    }).join('')}</div>
+    ${me.logins.length < me.maxLogins ? '<a class="btn" style="margin-top:12px" href="#/login/new">Add login</a>' : ''}`, { back: '#/settings' });
+}
+
+// Owner only: add a login, or manage one.
+async function loginAdminPage(id) {
+  const adding = id === 'new';
+  const l = adding ? null : (await api('/me')).logins.find((x) => x.id === Number(id) && x.id !== 1);
+  if (!adding && !l) throw new Error('Login not found');
+  return () => {
+    show(adding ? 'Add login' : l.username, `
+      <form class="card">
+        <p class="soft">${adding ? 'This person gets an empty book of their own. Tell them the username and password.' : 'Set a new password if this person forgot it. They are logged out everywhere.'}</p>
+        <div class="err"></div>
+        ${adding ? '<label>Username<input name="username" maxlength="50" autocomplete="off" autocapitalize="off" required></label>' : ''}
+        ${newPassword(adding ? 'Password (at least 8 characters)' : 'New password (at least 8 characters)')}
+        <button type="submit">${adding ? 'Add login' : 'Set new password'}</button>
+      </form>
+      ${adding ? '' : '<button class="danger" id="del">Delete login</button>'}`, { back: '#/logins' });
+    onSubmit($('form'), async ({ username, newPassword: pass }) => {
+      if (adding) await api('/logins', 'POST', { username, password: pass });
+      else await api(`/logins/${l.id}/password`, 'PUT', { newPassword: pass });
+      toast(adding ? 'Login added' : 'Password changed');
+      leave('#/logins');
+    });
+    onClick('#del', async () => {
+      if (!confirm(`Delete the login ${l.username} and everything in it: ${l.loans} ${l.loans === 1 ? 'loan' : 'loans'}, people and ID proofs? This cannot be undone.`)) return;
+      await api(`/logins/${l.id}?loans=${l.loans}`, 'DELETE');
+      toast('Login deleted');
+      leave('#/logins');
+    });
+  };
+}
+
 // ---------- navigation ----------
 const NAV = [
   ['#/', 'Home', '<path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/>'],
   ['#/loans', 'Loans', '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>'],
   ['#/new', 'New loan', '<circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>'],
   ['#/people', 'People', '<circle cx="9" cy="8" r="4"/><path d="M2 20c0-4 3-6 7-6s7 2 7 6M16 4a4 4 0 010 8M18 14c3 1 4 3 4 6"/>'],
-  ['#/settings', 'Settings', '<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>'],
+  ['#/settings', 'Profile', '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="10" r="3"/><path d="M6.5 19c1-3 3-4 5.5-4s4.5 1 5.5 4"/>'],
 ];
-const ROUTES = { '': homePage, loans: loansPage, loan: loanPage, pay: payPage, new: loanFormPage, edit: loanFormPage, people: peoplePage, person: personPage, proof: proofPage, settings: settingsPage };
+const ROUTES = { '': homePage, loans: loansPage, loan: loanPage, pay: payPage, new: loanFormPage, edit: loanFormPage, people: peoplePage, person: personPage, proof: proofPage, settings: settingsPage, login: loginAdminPage, logins: loginsPage, profile: profilePage, password: passwordPage };
 
 let current = 0;
 async function render() {
@@ -575,9 +694,8 @@ async function render() {
   const [name, id] = path.split('/');
   const nav = $('#nav');
   nav.hidden = true;
-  if (IN_APP && name === 'server') return serverPage();
   try {
-    if (!store.token) return await loginPage();
+    if (!store.token) return await (name === 'forgot' ? forgotPage() : loginPage());
     nav.innerHTML = NAV.map(([href, text, icon]) =>
       `<a href="${href}" ${href === `#/${name}` ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg>${text}</a>`).join('');
     nav.hidden = false;
@@ -585,8 +703,7 @@ async function render() {
     if (turn === current) draw();
   } catch (ex) {
     if (turn !== current) return;
-    show('Interest Book', `<div class="err">${esc(ex.message)}</div><div class="stack"><button id="retry">Try again</button>
-      ${IN_APP ? '<a class="btn plain" href="#/server">Change server</a>' : ''}</div>`);
+    show('Interest Book', `<div class="err">${esc(ex.message)}</div><button id="retry">Try again</button>`);
     onClick('#retry', render);
   }
 }

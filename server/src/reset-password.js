@@ -1,4 +1,5 @@
-// Usage: npm run reset-password -- "new password"
+// Usage: npm run reset-password -- "new password"              (owner)
+//        npm run reset-password -- "new password" "username"   (another login)
 import { openDb } from './db.js';
 import { hashPassword } from './auth.js';
 import { DATABASE } from './config.js';
@@ -9,12 +10,14 @@ if (next.length < 8) {
   process.exit(1);
 }
 const db = await openDb(DATABASE);
-const user = await db.get('SELECT username FROM users');
+const user = await (process.argv[3]
+  ? db.get('SELECT * FROM accounts WHERE LOWER(username) = LOWER(?)', process.argv[3])
+  : db.get('SELECT * FROM accounts WHERE id = 1'));
 if (!user) {
-  console.error('No account exists yet. Open the app to create one.');
+  console.error('There is no such account.');
   process.exit(1);
 }
-await db.run('UPDATE users SET password = ?', hashPassword(next));
-await db.run('DELETE FROM sessions');
+await db.run('UPDATE accounts SET password = ? WHERE id = ?', hashPassword(next), user.id);
+await db.run('DELETE FROM logins WHERE account_id = ?', user.id);
 await db.close();
 console.log(`Password changed. Log in as "${user.username}".`);

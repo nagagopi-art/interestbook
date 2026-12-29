@@ -28,14 +28,51 @@ async function startPostgres(t) {
     await pg.stop();
     rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   });
-  return async () => {
-    const name = `t${opened.length}`;
-    await pg.createDatabase(name);
+  let name;
+  const connect = async () => {
     const db = await openDb({ url: `postgres://postgres:test@127.0.0.1:${port}/${name}` });
     opened.push(db);
     return db;
   };
+  const create = async () => {
+    name = `t${opened.length}`;
+    await pg.createDatabase(name);
+    return connect();
+  };
+  return Object.assign(create, { again: connect });
 }
+
+// The live database was made by the first version, with one user.
+async function upgradeTest(newDb, reopen) {
+  let db = await newDb();
+  await db.tx(async (q) => {
+    await q.run('CREATE TABLE users (id INTEGER PRIMARY KEY CHECK (id = 1), username TEXT NOT NULL, password TEXT NOT NULL)');
+    await q.run('CREATE TABLE sessions (token_hash TEXT PRIMARY KEY, expires_at BIGINT NOT NULL)');
+    await q.run("INSERT INTO users VALUES (1, 'me@example.com', 'hash')");
+    await q.run("INSERT INTO sessions VALUES ('abc', 9999999999999)");
+    await q.run("INSERT INTO borrowers (name) VALUES ('Old person')");
+    await q.run('DROP INDEX borrowers_account');
+    await q.run('ALTER TABLE borrowers DROP COLUMN account_id');
+  });
+  for (let i = 0; i < 2; i++) {
+    db = await reopen(db);
+    assert.deepEqual({ ...(await db.get('SELECT * FROM accounts')) }, { id: 1, username: 'me@example.com', password: 'hash', full_name: '', business: '', phone: '' });
+    assert.deepEqual({ ...(await db.get('SELECT * FROM logins')) }, { token_hash: 'abc', account_id: 1, expires_at: 9999999999999 });
+    assert.equal((await db.get('SELECT * FROM borrowers')).account_id, 1, 'old records belong to the owner');
+  }
+}
+test('upgrade on SQLite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ib-up-'));
+  const file = join(dir, 'x.db');
+  let last;
+  await upgradeTest(async () => (last = await openDb({ file })), async (db) => { await db.close(); return (last = await openDb({ file })); });
+  await last.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+test('upgrade on PostgreSQL', async (t) => {
+  const start = await startPostgres(t);
+  await upgradeTest(start, () => start.again());
+});
 
 test('api on SQLite', (t) => apiTest(t, () => openDb({ file: ':memory:' })));
 test('api on PostgreSQL', async (t) => apiTest(t, await startPostgres(t)));
@@ -44,7 +81,7 @@ async function apiTest(t, newDb) {
   const db = await newDb();
   const app = createApp(db, { now: () => new Date('2026-04-01T06:00:00Z'), setupCode: 'open-sesame' });
   const server = app.listen(0);
-  t.after(() => server.close());
+  t.after(() => { server.close(); server.closeAllConnections(); });
   await new Promise((r) => server.once('listening', r));
   let token = '';
   const call = async (method, path, body, headers = {}) => {
@@ -145,15 +182,76 @@ async function apiTest(t, newDb) {
   const fresh = await newDb();
   await copyAll(backup, fresh);
   await assert.rejects(copyAll(backup, fresh), /already has data/);
-  for (const table of ['users', 'borrowers', 'loans', 'payments', 'proofs', 'phone_checks'])
+  for (const table of ['accounts', 'borrowers', 'loans', 'payments', 'proofs', 'phone_checks'])
     assert.deepEqual((await fresh.all(`SELECT * FROM ${table} ORDER BY 1`)).map((x) => ({ ...x })), (await db.all(`SELECT * FROM ${table} ORDER BY 1`)).map((x) => ({ ...x })), table);
   assert.ok((await fresh.get("INSERT INTO borrowers (name) VALUES ('Next') RETURNING id")).id > 0, 'new ids continue after the copied ones');
   await backup.close();
   rmSync(dir, { recursive: true, force: true });
 
-  await db.run('UPDATE sessions SET expires_at = ?', Date.now() + 60000);
+  await db.run('UPDATE logins SET expires_at = ?', Date.now() + 60000);
   assert.equal((await call('GET', '/loans')).status, 200);
-  assert.ok((await db.get('SELECT MAX(expires_at) AS e FROM sessions')).e > Date.now() + 360 * 86400000, 'using the app renews the login');
+  assert.ok((await db.get('SELECT MAX(expires_at) AS e FROM logins')).e > Date.now() + 360 * 86400000, 'using the app renews the login');
+
+  // Several logins sharing the same loans.
+  const owner = token;
+  assert.deepEqual((await call('GET', '/me')).body.logins, [{ id: 1, username: 'raju', name: '', loans: 9 }]);
+  assert.equal((await call('POST', '/logins', { username: 'RAJU', password: 'password9' })).status, 400, 'name taken');
+  const made = await Promise.all(['a', 'b', 'c', 'd', 'e', 'f'].map((n) => call('POST', '/logins', { username: `staff-${n}`, password: 'password9' })));
+  assert.deepEqual(made.map((m) => m.status).sort(), [201, 201, 201, 201, 400, 400], 'at most 5 logins');
+  const staff = (await call('GET', '/me')).body.logins[1];
+  token = (await call('POST', '/login', { username: staff.username, password: 'password9' })).body.token;
+  const staffToken = token;
+  // A new login starts empty and cannot reach the owner's records in any way.
+  const mine = { l: many[1].body, pay: null, proof: null };
+  token = owner;
+  mine.pay = (await call('POST', `/loans/${mine.l.id}/payments`, { date: '2026-04-01', amount: 1 })).body.payments[0].id;
+  mine.proof = (await call('POST', `/borrowers/${mine.l.borrowerId}/proofs`, { type: 'pan', number: 'ABCPD1234E', photo: jpeg })).body.proofs[0].id;
+  const before = JSON.stringify([(await call('GET', `/loans/${mine.l.id}`)).body, (await call('GET', `/borrowers/${mine.l.borrowerId}`)).body]);
+  token = staffToken;
+  for (const list of ['/loans', '/borrowers']) assert.deepEqual((await call('GET', list)).body, []);
+  assert.equal((await call('GET', '/dashboard')).body.totals.principal, 0);
+  assert.equal((await call('GET', '/export.csv')).body.split('\r\n').length, 1, 'only the heading');
+  const L = `/loans/${mine.l.id}`, P = `/borrowers/${mine.l.borrowerId}`;
+  const loanBody = { principal: 5, rateType: 'fixed', fixedInterest: 1, startDate: '2026-03-01' };
+  for (const [m, u, b] of [['GET', L], ['PUT', L, loanBody], ['DELETE', L], ['POST', `${L}/payments`, { date: '2026-04-01', amount: 1 }],
+    ['DELETE', `/payments/${mine.pay}`], ['GET', P], ['PUT', P, { name: 'Hacked' }], ['DELETE', P], ['POST', `${P}/phone-code`],
+    ['POST', `${P}/phone-verify`, { code: '1' }], ['POST', `${P}/proofs`, { type: 'pan', number: 'ABCPD1234E' }],
+    ['GET', `/proofs/${mine.proof}/photo`], ['DELETE', `/proofs/${mine.proof}`], ['POST', '/loans', { ...loanBody, borrowerId: mine.l.borrowerId }]])
+    assert.equal((await call(m, u, b)).status, 404, `another login must not ${m} ${u}`);
+  token = owner;
+  assert.equal(JSON.stringify([(await call('GET', L)).body, (await call('GET', P)).body]), before, 'nothing changed');
+  token = staffToken;
+  const own = await call('POST', '/loans', { ...loanBody, borrower: { name: 'Staff person' } });
+  assert.equal(own.status, 201);
+  assert.equal((await call('GET', '/loans')).body.length, 1);
+  token = owner;
+  assert.ok(!(await call('GET', '/loans')).body.some((x) => x.borrowerName === 'Staff person'), 'the owner sees only their own list');
+  token = staffToken;
+  assert.equal((await call('PUT', '/me', { fullName: ' Ravi K ' })).status, 200);
+  assert.deepEqual((await call('GET', '/me')).body, { username: staff.username, fullName: 'Ravi K', business: '', phone: '', isOwner: false, maxLogins: 5, logins: [] });
+  for (const [m, p2, b] of [['POST', '/logins', { username: 'x', password: 'password9' }], ['DELETE', '/logins/3'], ['PUT', '/logins/3/password', { newPassword: 'password9' }], ['GET', '/backup']])
+    assert.equal((await call(m, p2, b)).status, 403, `${m} ${p2} is for the owner`);
+  token = owner;
+  assert.equal((await call('DELETE', '/logins/1')).status, 404, 'the owner cannot be deleted');
+  assert.equal((await call('PUT', `/logins/${staff.id}/password`, { newPassword: 'password10' })).status, 200);
+  assert.equal((await call('GET', '/loans', null, { Authorization: `Bearer ${staffToken}` })).status, 401, 'logged out by the reset');
+  token = (await call('POST', '/login', { username: staff.username, password: 'password10' })).body.token;
+  const second = token;
+  token = owner;
+  assert.equal((await call('DELETE', `/logins/${staff.id}`)).status, 409, 'warns that loans will be lost');
+  const ownerLoans = (await call('GET', '/loans')).body.length;
+  assert.equal((await call('DELETE', `/logins/${staff.id}?loans=1`)).status, 200);
+  assert.equal((await call('GET', '/loans')).body.length, ownerLoans);
+  assert.equal((await db.get("SELECT COUNT(*) AS n FROM borrowers WHERE name = 'Staff person'")).n, 0);
+  assert.equal((await call('GET', '/loans', null, { Authorization: `Bearer ${second}` })).status, 401, 'deleted logins stop working');
+
+  // Forgot password.
+  assert.equal((await call('GET', '/status')).body.canReset, true);
+  assert.equal((await call('POST', '/forgot', { username: 'raju', newPassword: 'password1', setupCode: 'wrong' })).status, 403);
+  assert.equal((await call('POST', '/forgot', { username: 'nobody', newPassword: 'password1', setupCode: 'open-sesame' })).status, 400);
+  assert.equal((await call('POST', '/forgot', { username: 'raju', newPassword: 'short', setupCode: 'open-sesame' })).status, 400);
+  token = (await call('POST', '/forgot', { username: 'Raju', newPassword: 'password1', setupCode: 'open-sesame' })).body.token;
+  assert.equal((await call('GET', '/loans', null, { Authorization: `Bearer ${owner}` })).status, 401, 'old logins end');
 
   const old = token;
   token = (await call('PUT', '/password', { currentPassword: 'password1', newPassword: 'password2' })).body.token;

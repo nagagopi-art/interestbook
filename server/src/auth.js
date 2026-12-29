@@ -14,20 +14,22 @@ export function checkPassword(password, stored) {
   return timingSafeEqual(scryptSync(password, salt, 64), hash);
 }
 
-export async function createSession(db) {
+export async function createSession(db, accountId) {
   const token = randomBytes(32).toString('hex');
-  await db.run('DELETE FROM sessions WHERE expires_at < ?', Date.now());
-  await db.run('INSERT INTO sessions (token_hash, expires_at) VALUES (?, ?)', sha(token), Date.now() + SESSION_MS);
+  await db.run('DELETE FROM logins WHERE expires_at < ?', Date.now());
+  await db.run('INSERT INTO logins (token_hash, account_id, expires_at) VALUES (?, ?, ?)', sha(token), accountId, Date.now() + SESSION_MS);
   return token;
 }
 
-export async function validSession(db, token) {
-  const s = await db.get('SELECT expires_at FROM sessions WHERE token_hash = ? AND expires_at > ?', sha(token), Date.now());
-  if (!s) return false;
+// Returns the account that is logged in with this token, if any.
+export async function sessionUser(db, token) {
+  const s = await db.get(`SELECT a.id, a.username, l.expires_at FROM logins l JOIN accounts a ON a.id = l.account_id
+                          WHERE l.token_hash = ? AND l.expires_at > ?`, sha(token), Date.now());
+  if (!s) return null;
   // Renew at most once a day, to save database writes.
   if (s.expires_at < Date.now() + SESSION_MS - DAY)
-    await db.run('UPDATE sessions SET expires_at = ? WHERE token_hash = ?', Date.now() + SESSION_MS, sha(token));
-  return true;
+    await db.run('UPDATE logins SET expires_at = ? WHERE token_hash = ?', Date.now() + SESSION_MS, sha(token));
+  return { id: s.id, username: s.username };
 }
 
-export const endSession = (db, token) => db.run('DELETE FROM sessions WHERE token_hash = ?', sha(token));
+export const endSession = (db, token) => db.run('DELETE FROM logins WHERE token_hash = ?', sha(token));

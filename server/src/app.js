@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { computeLoan } from './interest.js';
 import { validAadhaar, validPan } from './proofs.js';
 import { saveCopy } from './db.js';
-import { hashPassword, checkPassword, createSession, validSession, endSession } from './auth.js';
+import { hashPassword, checkPassword, createSession, sessionUser, endSession } from './auth.js';
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -61,14 +61,15 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', now =
   // ---------- loans ----------
   const LOAN_SQL = `SELECT l.*, b.name AS borrower_name, b.phone AS borrower_phone
                     FROM loans l JOIN borrowers b ON b.id = l.borrower_id`;
-  const getLoan = async (id, db_ = db) => {
-    const loan = await db_.get(`${LOAN_SQL} WHERE l.id = ?`, toId(id));
+  // `me` is the logged-in account. Every lookup needs it, so nobody can reach another account's records.
+  const getLoan = async (id, me, db_ = db) => {
+    const loan = await db_.get(`${LOAN_SQL} WHERE l.id = ? AND b.account_id = ?`, toId(id), me);
     if (!loan) throw new HttpError(404, 'Loan not found');
     return loan;
   };
   const getPayments = (id, db_ = db) => db_.all('SELECT * FROM payments WHERE loan_id = ?', id);
-  const getBorrower = async (id, db_ = db) => {
-    const b = await db_.get('SELECT * FROM borrowers WHERE id = ?', toId(id));
+  const getBorrower = async (id, me, db_ = db) => {
+    const b = await db_.get('SELECT * FROM borrowers WHERE id = ? AND account_id = ?', toId(id), me);
     if (!b) throw new HttpError(404, 'Person not found');
     return b;
   };
@@ -106,11 +107,12 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', now =
     };
   }
 
-  async function listLoans(borrowerId) {
+  async function listLoans(me, borrowerId) {
     const loans = borrowerId
-      ? await db.all(`${LOAN_SQL} WHERE l.borrower_id = ?`, borrowerId)
-      : await db.all(LOAN_SQL);
-    const byLoan = Map.groupBy(await db.all('SELECT * FROM payments'), (p) => p.loan_id);
+      ? await db.all(`${LOAN_SQL} WHERE b.account_id = ? AND l.borrower_id = ?`, me, borrowerId)
+      : await db.all(`${LOAN_SQL} WHERE b.account_id = ?`, me);
+    const byLoan = Map.groupBy(await db.all(`SELECT p.* FROM payments p JOIN loans l ON l.id = p.loan_id
+                                             JOIN borrowers b ON b.id = l.borrower_id WHERE b.account_id = ?`, me), (p) => p.loan_id);
     return loans
       .sort((a, b) => (a.start_date < b.start_date ? 1 : a.start_date > b.start_date ? -1 : b.id - a.id))
       .map((l) => {
@@ -120,8 +122,8 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', now =
   }
 
   // Every recorded payment must still fit what was owed on its date.
-  async function assertPaymentsFit(loanId, tx) {
-    const loan = await getLoan(loanId, tx);
+  async function assertPaymentsFit(loanId, me, tx) {
+    const loan = await getLoan(loanId, me, tx);
     const payments = await getPayments(loanId, tx);
     if (payments.some((p) => p.date < loan.start_date))
       throw bad(`Payments cannot be before the loan date (${loan.start_date})`);
@@ -149,8 +151,8 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', now =
     return [principal, rateType, rate, fixed, start, due, text(b.notes, 'notes')];
   }
 
-  const insertBorrower = async (b, db_ = db) =>
-    (await db_.get('INSERT INTO borrowers (name, phone, address) VALUES (?, ?, ?) RETURNING id', ...borrowerInput(b))).id;
+  const insertBorrower = async (b, me, db_ = db) =>
+    (await db_.get('INSERT INTO borrowers (account_id, name, phone, address) VALUES (?, ?, ?, ?) RETURNING id', me, ...borrowerInput(b))).id;
 
   // ---------- app ----------
   const app = express();
@@ -178,57 +180,87 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', now =
   app.use((req, _res, next) => { req.body ??= {}; next(); });
 
   // ---------- login ----------
-  const owner = () => db.get('SELECT * FROM users');
+  const MAX_LOGINS = 5;
+  const OWNER = 1;
+  const findAccount = (username, q = db) => q.get('SELECT * FROM accounts WHERE LOWER(username) = LOWER(?)', String(username ?? '').trim());
+  const hasOwner = async () => !!(await db.get('SELECT 1 AS x FROM accounts WHERE id = 1'));
+  const usernameInput = (v) => text(v, 'username', { required: true, max: 50 });
   const password = (v) => {
     if (typeof v !== 'string' || v.length < 8 || v.length > 200) throw bad('Password must be at least 8 characters');
     return v;
   };
-  // Slows down password guessing: 10 wrong tries locks that visitor (not the owner) out for 15 minutes.
+  // Sets a password and logs that account out everywhere.
+  const setPassword = (id, value) => db.tx(async (tx) => {
+    await tx.run('UPDATE accounts SET password = ? WHERE id = ?', hashPassword(value), id);
+    await tx.run('DELETE FROM logins WHERE account_id = ?', id);
+  });
+
+  // Slows down guessing: 10 wrong tries locks that visitor (not the account) out for 15 minutes.
   let failures = [];
   // Render's traffic comes through Cloudflare, which always sets this header itself.
   const clientIp = (req) => (process.env.RENDER && req.get('CF-Connecting-IP')) || req.ip;
-  function limit(ip) {
+  function limit(req) {
     failures = failures.filter((f) => f.time > Date.now() - 15 * 60000);
-    if (failures.filter((f) => f.ip === ip).length >= 10) throw new HttpError(429, 'Too many wrong tries. Wait 15 minutes.');
+    if (failures.filter((f) => f.ip === clientIp(req)).length >= 10) throw new HttpError(429, 'Too many wrong tries. Wait 15 minutes.');
   }
-  async function verify(ip, username, pass) {
-    limit(ip);
-    const u = await owner();
-    if (!u || String(username).trim().toLowerCase() !== u.username.toLowerCase() || !checkPassword(String(pass), u.password)) {
-      failures.push({ ip, time: Date.now() });
+  const failed = (req) => failures.push({ ip: clientIp(req), time: Date.now() });
+  const NOBODY = hashPassword('nobody'); // checked for unknown names, so the reply takes equally long
+  function checkLogin(req, account, pass) {
+    limit(req);
+    if (!checkPassword(String(pass), account?.password ?? NOBODY) || !account) {
+      failed(req);
       return false;
     }
-    failures = failures.filter((f) => f.ip !== ip);
+    failures = failures.filter((f) => f.ip !== clientIp(req));
     return true;
   }
+  function checkSetupCode(req) {
+    limit(req);
+    if (String(req.body.setupCode ?? '').trim() !== setupCode) {
+      failed(req);
+      throw new HttpError(403, 'Wrong setup code');
+    }
+  }
 
-  app.get('/api/status', async (_req, res) => res.json({ app: 'interest-book', needsSetup: !(await owner()), needsSetupCode: !!setupCode }));
+  app.get('/api/status', async (_req, res) =>
+    res.json({ app: 'interest-book', needsSetup: !(await hasOwner()), needsSetupCode: !!setupCode, canReset: !!setupCode }));
 
   app.post('/api/setup', async (req, res) => {
-    if (await owner()) throw new HttpError(409, 'An account already exists. Please log in.');
-    if (setupCode) {
-      limit(clientIp(req));
-      if (String(req.body.setupCode ?? '').trim() !== setupCode) {
-        failures.push({ ip: clientIp(req), time: Date.now() });
-        throw new HttpError(403, 'Wrong setup code');
-      }
-    }
-    const username = text(req.body.username, 'username', { required: true, max: 50 });
-    const made = await db.get('INSERT INTO users (id, username, password) VALUES (1, ?, ?) ON CONFLICT DO NOTHING RETURNING id', username, hashPassword(password(req.body.password)));
+    if (await hasOwner()) throw new HttpError(409, 'An account already exists. Please log in.');
+    if (setupCode) checkSetupCode(req);
+    const made = await db.get('INSERT INTO accounts (id, username, password) VALUES (1, ?, ?) ON CONFLICT DO NOTHING RETURNING id',
+      usernameInput(req.body.username), hashPassword(password(req.body.password)));
     if (!made) throw new HttpError(409, 'An account already exists. Please log in.');
-    res.status(201).json({ token: await createSession(db) });
+    res.status(201).json({ token: await createSession(db, OWNER) });
   });
 
   app.post('/api/login', async (req, res) => {
-    if (!(await verify(clientIp(req), req.body.username, req.body.password))) throw new HttpError(401, 'Wrong username or password');
-    res.json({ token: await createSession(db) });
+    const account = await findAccount(req.body.username);
+    if (!checkLogin(req, account, req.body.password)) throw new HttpError(401, 'Wrong username or password');
+    res.json({ token: await createSession(db, account.id) });
+  });
+
+  // Forgot password: whoever knows the server's setup code may choose a new one.
+  app.post('/api/forgot', async (req, res) => {
+    if (!setupCode) throw bad('This server has no setup code. Use "npm run reset-password" on the server.');
+    checkSetupCode(req);
+    const next = password(req.body.newPassword);
+    const account = await findAccount(req.body.username);
+    if (!account) throw bad('There is no login with this username');
+    await setPassword(account.id, next);
+    res.json({ token: await createSession(db, account.id) });
   });
 
   app.use('/api', async (req, _res, next) => {
     req.token = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1];
-    if (!req.token || !(await validSession(db, req.token))) throw new HttpError(401, 'Please log in');
+    req.user = req.token && (await sessionUser(db, req.token));
+    if (!req.user) throw new HttpError(401, 'Please log in');
     next();
   });
+  const ownerOnly = (req, _res, next) => {
+    if (req.user.id !== OWNER) throw new HttpError(403, 'Only the owner can do this');
+    next();
+  };
 
   app.post('/api/logout', async (req, res) => {
     await endSession(db, req.token);
@@ -237,15 +269,64 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', now =
 
   app.put('/api/password', async (req, res) => {
     const next = password(req.body.newPassword);
-    if (!(await verify(clientIp(req), (await owner()).username, req.body.currentPassword))) throw bad('Current password is wrong');
-    await db.run('UPDATE users SET password = ?', hashPassword(next));
-    await db.run('DELETE FROM sessions'); // logs out every other device
-    res.json({ token: await createSession(db) });
+    if (!checkLogin(req, await findAccount(req.user.username), req.body.currentPassword)) throw bad('Current password is wrong');
+    await setPassword(req.user.id, next);
+    res.json({ token: await createSession(db, req.user.id) });
+  });
+
+  // ---------- logins (each has its own separate loans) ----------
+  const listAccounts = () => db.all(`SELECT a.id, a.username, a.full_name AS name,
+    (SELECT COUNT(*) FROM loans l JOIN borrowers b ON b.id = l.borrower_id WHERE b.account_id = a.id) AS loans
+    FROM accounts a ORDER BY a.id`);
+  const otherAccount = async (req) => {
+    const id = toId(req.params.id);
+    if (id === OWNER || !(await db.get('SELECT 1 AS x FROM accounts WHERE id = ?', id))) throw new HttpError(404, 'Login not found');
+    return id;
+  };
+  app.put('/api/me', async (req, res) => {
+    await db.run('UPDATE accounts SET full_name = ?, business = ?, phone = ? WHERE id = ?', text(req.body.fullName, 'name', { max: 100 }),
+      text(req.body.business, 'business name', { max: 100 }), text(req.body.phone, 'phone', { max: 30 }), req.user.id);
+    res.json({ ok: true });
+  });
+  app.get('/api/me', async (req, res) => {
+    const isOwner = req.user.id === OWNER;
+    const p = await db.get('SELECT full_name, business, phone FROM accounts WHERE id = ?', req.user.id);
+    res.json({ username: req.user.username, fullName: p.full_name, business: p.business, phone: p.phone, isOwner, maxLogins: MAX_LOGINS, logins: isOwner ? await listAccounts() : [] });
+  });
+  app.post('/api/logins', ownerOnly, async (req, res) => {
+    const username = usernameInput(req.body.username);
+    const hash = hashPassword(password(req.body.password));
+    await db.tx(async (tx) => {
+      if (await findAccount(username, tx)) throw bad('This username is already used');
+      const used = (await tx.all('SELECT id FROM accounts')).map((a) => a.id);
+      const id = [2, 3, 4, 5].find((n) => !used.includes(n));
+      if (!id) throw bad(`You can have at most ${MAX_LOGINS} logins`);
+      await tx.run('INSERT INTO accounts (id, username, password) VALUES (?, ?, ?)', id, username, hash);
+    });
+    res.status(201).json(await listAccounts());
+  });
+  app.put('/api/logins/:id/password', ownerOnly, async (req, res) => {
+    const next = password(req.body.newPassword);
+    await setPassword(await otherAccount(req), next);
+    res.json({ ok: true });
+  });
+  app.delete('/api/logins/:id', ownerOnly, async (req, res) => {
+    const id = await otherAccount(req);
+    await db.tx(async (tx) => {
+      const people = 'SELECT id FROM borrowers WHERE account_id = ?';
+      const loans = await tx.all(`SELECT id FROM loans WHERE borrower_id IN (${people})`, id);
+      // The caller must say how many loans will be lost, so records are never deleted by surprise.
+      if (loans.length !== toId(req.query.loans ?? 0)) throw new HttpError(409, `This login has ${loans.length} loans. Open this page again and retry.`);
+      await tx.run(`DELETE FROM loans WHERE borrower_id IN (${people})`, id);
+      await tx.run('DELETE FROM borrowers WHERE account_id = ?', id);
+      await tx.run('DELETE FROM accounts WHERE id = ?', id);
+    });
+    res.json({ ok: true });
   });
 
   // ---------- data ----------
-  app.get('/api/dashboard', async (_req, res) => {
-    const loans = await listLoans();
+  app.get('/api/dashboard', async (req, res) => {
+    const loans = await listLoans(req.user.id);
     const sum = (key) => Math.round(loans.reduce((s, l) => s + l[key] * 100, 0)) / 100;
     const totals = {};
     for (const k of ['principal', 'interestTotal', 'interestReceived', 'interestDue', 'principalReceived', 'principalDue', 'totalReceived', 'totalDue', 'discount'])
@@ -260,9 +341,9 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', now =
     });
   });
 
-  app.get('/api/borrowers', async (_req, res) => {
-    const byPerson = Map.groupBy(await listLoans(), (l) => l.borrowerId);
-    res.json((await db.all('SELECT * FROM borrowers ORDER BY LOWER(name), id')).map((b) => {
+  app.get('/api/borrowers', async (req, res) => {
+    const byPerson = Map.groupBy(await listLoans(req.user.id), (l) => l.borrowerId);
+    res.json((await db.all('SELECT id, name, phone, address FROM borrowers WHERE account_id = ? ORDER BY LOWER(name), id', req.user.id)).map((b) => {
       const loans = byPerson.get(b.id) ?? [];
       return {
         ...b,
@@ -271,18 +352,18 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', now =
       };
     }));
   });
-  app.post('/api/borrowers', async (req, res) => res.status(201).json(await getBorrower(await insertBorrower(req.body))));
+  app.post('/api/borrowers', async (req, res) => res.status(201).json(await getBorrower(await insertBorrower(req.body, req.user.id), req.user.id)));
   app.get('/api/borrowers/:id', async (req, res) => {
-    const b = await getBorrower(req.params.id);
+    const b = await getBorrower(req.params.id, req.user.id);
     res.json(await presentBorrower(b));
   });
   app.put('/api/borrowers/:id', async (req, res) => {
-    const { id } = await getBorrower(req.params.id);
+    const { id } = await getBorrower(req.params.id, req.user.id);
     await db.run('UPDATE borrowers SET name = ?, phone = ?, address = ? WHERE id = ?', ...borrowerInput(req.body), id);
-    res.json(await getBorrower(id));
+    res.json(await getBorrower(id, req.user.id));
   });
   app.delete('/api/borrowers/:id', async (req, res) => {
-    const { id } = await getBorrower(req.params.id);
+    const { id } = await getBorrower(req.params.id, req.user.id);
     if (await db.get('SELECT 1 AS x FROM loans WHERE borrower_id = ?', id))
       throw new HttpError(409, 'This person has loans. Delete those loans first.');
     await db.run('DELETE FROM borrowers WHERE id = ?', id);
@@ -297,14 +378,14 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', now =
       proofs: (await db.all(`SELECT id, type, number, added_on, photo IS NOT NULL AS has_photo
                           FROM proofs WHERE borrower_id = ? ORDER BY id`, b.id))
         .map((p) => ({ id: p.id, type: p.type, number: p.number, addedOn: p.added_on, hasPhoto: !!p.has_photo })),
-      loans: await listLoans(b.id),
+      loans: await listLoans(b.account_id, b.id),
     };
   }
 
   // ---------- phone check by SMS ----------
   // The app opens the phone's own SMS app with this message, so no paid SMS service is needed.
   app.post('/api/borrowers/:id/phone-code', async (req, res) => {
-    const b = await getBorrower(req.params.id);
+    const b = await getBorrower(req.params.id, req.user.id);
     if (b.phone.replace(/\D/g, '').length < 10) throw bad('Save a full phone number first');
     const code = String(randomInt(100000, 1000000));
     await db.run(`INSERT INTO phone_checks (borrower_id, phone, code, expires_at) VALUES (?, ?, ?, ?)
@@ -313,7 +394,7 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', now =
     res.json({ phone: b.phone, message: `Your verification code is ${code}. It is valid for 10 minutes. Tell it only to the person giving you the loan.` });
   });
   app.post('/api/borrowers/:id/phone-verify', async (req, res) => {
-    const b = await getBorrower(req.params.id);
+    const b = await getBorrower(req.params.id, req.user.id);
     const c = await db.get('SELECT * FROM phone_checks WHERE borrower_id = ? AND phone = ?', b.id, b.phone);
     if (!c?.code || c.expires_at < now().getTime() || c.tries >= 5) throw bad('This code has expired. Send a new one.');
     if (String(req.body.code ?? '').trim() !== c.code) {
@@ -326,7 +407,7 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', now =
 
   // ---------- ID proofs ----------
   app.post('/api/borrowers/:id/proofs', express.json({ limit: '6mb' }), async (req, res) => {
-    const b = await getBorrower(req.params.id);
+    const b = await getBorrower(req.params.id, req.user.id);
     const { type, photo } = req.body ?? {};
     if (!['aadhaar', 'pan', 'other'].includes(type)) throw bad('Choose the proof type');
     let number = text(req.body.number, 'number', { max: 50 }).toUpperCase();
@@ -346,66 +427,68 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', now =
     res.status(201).json(await presentBorrower(b));
   });
   app.get('/api/proofs/:id/photo', async (req, res) => {
-    const p = await db.get('SELECT photo FROM proofs WHERE id = ?', toId(req.params.id));
+    const p = await db.get(`SELECT p.photo FROM proofs p JOIN borrowers b ON b.id = p.borrower_id
+                             WHERE p.id = ? AND b.account_id = ?`, toId(req.params.id), req.user.id);
     if (!p?.photo) throw new HttpError(404, 'Photo not found');
     res.set('X-Content-Type-Options', 'nosniff').type('image/jpeg').send(Buffer.from(p.photo));
   });
   app.delete('/api/proofs/:id', async (req, res) => {
-    if (!(await db.run('DELETE FROM proofs WHERE id = ?', toId(req.params.id)))) throw new HttpError(404, 'Proof not found');
+    if (!(await db.run('DELETE FROM proofs WHERE id = ? AND borrower_id IN (SELECT id FROM borrowers WHERE account_id = ?)', toId(req.params.id), req.user.id))) throw new HttpError(404, 'Proof not found');
     res.json({ ok: true });
   });
 
-  app.get('/api/loans', async (_req, res) => res.json(await listLoans()));
+  app.get('/api/loans', async (req, res) => res.json(await listLoans(req.user.id)));
   app.post('/api/loans', async (req, res) => {
     const values = loanInput(req.body);
     const id = await db.tx(async (tx) => {
-      const borrowerId = req.body.borrowerId ? (await getBorrower(req.body.borrowerId, tx)).id : await insertBorrower(req.body.borrower, tx);
+      const borrowerId = req.body.borrowerId ? (await getBorrower(req.body.borrowerId, req.user.id, tx)).id : await insertBorrower(req.body.borrower, req.user.id, tx);
       return (await tx.get(`INSERT INTO loans (borrower_id, principal, rate_type, rate, fixed_interest, start_date, due_date, notes)
                             VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`, borrowerId, ...values)).id;
     });
-    res.status(201).json(present(await getLoan(id), []));
+    res.status(201).json(present(await getLoan(id, req.user.id), []));
   });
   // ?asOf=YYYY-MM-DD shows the loan as it stood on that day.
   app.get('/api/loans/:id', async (req, res) => {
-    const loan = await getLoan(req.params.id);
+    const loan = await getLoan(req.params.id, req.user.id);
     const asOf = req.query.asOf ? date(req.query.asOf, 'date') : today();
     res.json(present(loan, await getPayments(loan.id), asOf));
   });
   app.put('/api/loans/:id', async (req, res) => {
-    const { id } = await getLoan(req.params.id);
+    const { id } = await getLoan(req.params.id, req.user.id);
     const values = loanInput(req.body);
     await db.tx(async (tx) => {
       await tx.run(`UPDATE loans SET principal = ?, rate_type = ?, rate = ?, fixed_interest = ?, start_date = ?, due_date = ?, notes = ?
                   WHERE id = ?`, ...values, id);
-      await assertPaymentsFit(id, tx);
+      await assertPaymentsFit(id, req.user.id, tx);
     });
-    res.json(present(await getLoan(id), await getPayments(id)));
+    res.json(present(await getLoan(id, req.user.id), await getPayments(id)));
   });
   app.delete('/api/loans/:id', async (req, res) => {
-    await db.run('DELETE FROM loans WHERE id = ?', (await getLoan(req.params.id)).id);
+    await db.run('DELETE FROM loans WHERE id = ?', (await getLoan(req.params.id, req.user.id)).id);
     res.json({ ok: true });
   });
 
   app.post('/api/loans/:id/payments', async (req, res) => {
-    const { id } = await getLoan(req.params.id);
+    const { id } = await getLoan(req.params.id, req.user.id);
     const { kind = 'payment' } = req.body;
     if (!['payment', 'principal', 'discount'].includes(kind)) throw bad('Choose a payment type');
     const values = [pastDate(req.body.date, 'payment date'), money(req.body.amount, 'amount'), kind, text(req.body.notes, 'notes')];
     await db.tx(async (tx) => {
       await tx.run('INSERT INTO payments (loan_id, date, amount, kind, notes) VALUES (?, ?, ?, ?, ?)', id, ...values);
-      await assertPaymentsFit(id, tx);
+      await assertPaymentsFit(id, req.user.id, tx);
     });
-    res.status(201).json(present(await getLoan(id), await getPayments(id)));
+    res.status(201).json(present(await getLoan(id, req.user.id), await getPayments(id)));
   });
   app.delete('/api/payments/:id', async (req, res) => {
     const p = await db.get('SELECT * FROM payments WHERE id = ?', toId(req.params.id));
     if (!p) throw new HttpError(404, 'Payment not found');
+    const loan = await getLoan(p.loan_id, req.user.id); // also checks that it is yours
     await db.run('DELETE FROM payments WHERE id = ?', p.id);
-    res.json(present(await getLoan(p.loan_id), await getPayments(p.loan_id)));
+    res.json(present(loan, await getPayments(p.loan_id)));
   });
 
   // Opens in Excel.
-  app.get('/api/export.csv', async (_req, res) => {
+  app.get('/api/export.csv', async (req, res) => {
     const cell = (v) => {
       let s = String(v ?? '');
       if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = "'" + s; // stop Excel running text as a formula
@@ -417,11 +500,11 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', now =
       'Interest received': 'interestReceived', 'Interest remaining': 'interestDue', 'Principal received': 'principalReceived',
       'Principal remaining': 'principalDue', Discount: 'discount', 'Total remaining': 'totalDue', Status: 'status', Notes: 'notes',
     };
-    const lines = [Object.keys(cols), ...(await listLoans()).map((l) => Object.values(cols).map((k) => l[k]))];
+    const lines = [Object.keys(cols), ...(await listLoans(req.user.id)).map((l) => Object.values(cols).map((k) => l[k]))];
     res.type('text/csv').send('\uFEFF' + lines.map((r) => r.map(cell).join(',')).join('\r\n'));
   });
 
-  app.get('/api/backup', async (_req, res, next) => {
+  app.get('/api/backup', ownerOnly, async (_req, res, next) => {
     const dir = mkdtempSync(join(tmpdir(), 'interest-'));
     const file = join(dir, 'interest.db');
     const clean = () => rmSync(dir, { recursive: true, force: true });
