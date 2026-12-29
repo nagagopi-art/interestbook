@@ -1,4 +1,4 @@
-# Rebuilds InterestBook.apk after a change to the frontend or Android project.
+# Rebuilds InterestBook.apk and InterestBook.aab after a change to the frontend or Android project.
 $ErrorActionPreference = 'Continue'
 $env:JAVA_HOME = 'C:\Program Files\Android\Android Studio\jbr'
 Push-Location $PSScriptRoot
@@ -17,8 +17,10 @@ try {
     npx cap sync android
     if ($LASTEXITCODE) { throw 'cap sync failed' }
     Set-Location android
-    .\gradlew.bat assembleRelease --no-daemon --console=plain
+    .\gradlew.bat assembleRelease bundleRelease --no-daemon --console=plain
     if ($LASTEXITCODE) { throw 'Gradle build failed' }
     Copy-Item app\build\outputs\apk\release\app-release.apk ..\..\InterestBook.apk -Force
-    Write-Host 'Done: InterestBook.apk'
+    # The Play Store takes this file instead of the APK.
+    Copy-Item app\build\outputs\bundle\release\app-release.aab ..\..\InterestBook.aab -Force
+    Write-Host 'Done: InterestBook.apk and InterestBook.aab'
 } finally { Pop-Location }

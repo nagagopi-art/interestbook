@@ -60,7 +60,7 @@ In Chrome and Edge the install icon appears only on the server PC itself (`http:
 
 Follow [deploy/RENDER.md](deploy/RENDER.md) for free hosting with Render and Neon. For your own Ubuntu server there is also [deploy/GOOGLE-CLOUD.md](deploy/GOOGLE-CLOUD.md); that script has not been tested from start to finish yet. Do not open the plain `http://` address to the internet, because the password and data would travel unprotected.
 
-Settings (environment variables): `PORT` (4000), `HOST` (`0.0.0.0`), `DB_FILE` (`server/data/interest.db`), `TIME_ZONE` (`Asia/Kolkata`), `DATABASE_URL` (PostgreSQL; replaces `DB_FILE`), `SETUP_CODE` (only for resetting accounts that have no recovery code).
+Settings (environment variables): `PORT` (4000), `HOST` (`0.0.0.0`), `DB_FILE` (`server/data/interest.db`), `TIME_ZONE` (`Asia/Kolkata`), `DATABASE_URL` (PostgreSQL; replaces `DB_FILE`), `SETUP_CODE` (only for resetting accounts that have no recovery code), `OPERATOR_NAME` and `CONTACT_EMAIL` (shown on the public privacy page).
 
 ## How interest is worked out
 
@@ -87,5 +87,6 @@ Whoever runs the server can save everything, including the data of all accounts 
 
 - Lost both password and recovery code: whoever runs the server can run, in `server/`, `npm run reset-password -- "new password" "username"`. First make sure it is really that person asking.
 - Run the tests: in `server/`, run `npm test`.
-- Rebuild the APK: in `mobile/`, run `npm install` once, then `powershell -ExecutionPolicy Bypass -File build-apk.ps1`. For an update, first raise `versionCode` in `mobile/android/app/build.gradle`.
+- Publish on Google Play: follow [store/PLAY-STORE.md](store/PLAY-STORE.md).
+- Rebuild the APK and the Play Store file (`InterestBook.aab`): in `mobile/`, run `npm install` once, then `powershell -ExecutionPolicy Bypass -File build-apk.ps1`. For an update, first raise `versionCode` in `mobile/android/app/build.gradle`.
 - Keep `mobile/android/interest-book.jks` and `mobile/android/keystore.properties` safe and private. Without them, a new APK cannot update the installed app.

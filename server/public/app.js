@@ -8,7 +8,7 @@ if (IN_APP && localStorage.server) {
   localStorage.removeItem('server');
 }
 
-const VERSION = '1.8';
+const VERSION = '1.9';
 
 const store = {
   get token() { return localStorage.token || ''; },
@@ -128,6 +128,7 @@ const loanList = (loans, empty) => (loans.length ? `<div class="list">${loans.ma
 const lines = (rows) => `<dl>${rows.filter(Boolean).map(([k, v, cls = '']) => `<div class="${cls}"><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>`;
 
 // ---------- before login ----------
+const privacyLink = `<p style="text-align:center;margin-top:16px"><a class="soft" href="${SERVER}/privacy" target="_blank" rel="noopener">Privacy policy</a></p>`;
 async function loginPage() {
   show('Interest Book', `
     <div class="brand"><img src="icon.svg" alt=""><h2>Interest Book</h2><div class="soft">Loans, interest and payments in one place</div></div>
@@ -140,7 +141,8 @@ async function loginPage() {
     </form>
     <a class="btn plain" href="#/link">Link with QR code</a>
     <a class="btn plain" href="#/signup">Create account</a>
-    <a class="btn plain" href="#/forgot">Forgot password?</a>`);
+    <a class="btn plain" href="#/forgot">Forgot password?</a>
+    ${privacyLink}`);
   onSubmit($('form'), async (f) => {
     const login = (more) => api('/login', 'POST', { ...f, ...more });
     localStorage.token = (await login().catch((e) => {
@@ -244,7 +246,7 @@ async function linkPage(code) {
 function signupPage() {
   show('Create account', `
     <form class="card">
-      <p class="soft">You get your own private book of loans. Other users cannot see it.</p>
+      <p class="soft">You get your own private book of loans. Other users cannot see it. By creating an account you accept the <a href="${SERVER}/privacy" target="_blank" rel="noopener">privacy policy</a>.</p>
       <div class="err"></div>
       <label>Username<input name="username" autocomplete="username" autocapitalize="off" required></label>
       <label>Password (at least 8 characters)<input name="password" type="password" minlength="8" autocomplete="new-password" required></label>
@@ -720,6 +722,7 @@ async function settingsPage() {
       </div>
       <button class="danger" id="out" style="margin-top:20px">Log out</button>
       <p style="text-align:center;margin-top:16px"><a class="soft" href="#/delete">Delete my account</a></p>
+      ${privacyLink}
       <p class="soft" style="text-align:center;margin-top:16px">Interest Book ${VERSION}</p>`);
     onClick('[data-theme-choice]', (b) => {
       const v = b.dataset.themeChoice;
@@ -871,7 +874,7 @@ async function deletePage() {
     show('Delete my account', `
       <form class="card">
         <p>This deletes your account and everything in it: <b>${loanCount(loans)}</b>, people and ID proofs. It cannot be undone.</p>
-        <p class="soft">Backups of the server made earlier may still contain your data.</p>
+        <p class="soft">Private backups can still contain your data for up to 90 days.</p>
         <div class="err"></div>
         <label>Your password<input name="password" type="password" autocomplete="current-password" required></label>
         <button type="submit" class="danger">Delete my account</button>

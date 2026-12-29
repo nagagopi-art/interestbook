@@ -16,3 +16,7 @@ services:
         sync: false
       - key: SETUP_CODE # a secret you choose, at least 8 characters; only resets accounts without a recovery code
         sync: false
+      - key: OPERATOR_NAME # your name or business name, shown on the public privacy page
+        sync: false
+      - key: CONTACT_EMAIL # shown on the public privacy page
+        sync: false

@@ -1,14 +1,14 @@
 import { networkInterfaces } from 'node:os';
 import { openDb } from './db.js';
 import { createApp } from './app.js';
-import { DATABASE, DATABASE_URL, DB_FILE, HOST, PORT, TIME_ZONE, SETUP_CODE } from './config.js';
+import { DATABASE, DATABASE_URL, DB_FILE, HOST, PORT, TIME_ZONE, SETUP_CODE, OPERATOR_NAME, CONTACT_EMAIL } from './config.js';
 
 // Render erases local files on every restart, so never keep the data there by accident.
 if (process.env.RENDER && !DATABASE_URL && !process.env.DB_FILE)
   throw new Error('Set DATABASE_URL to your Neon connection string. Without it, Render would erase all data.');
 
 const db = await openDb(DATABASE);
-createApp(db, { timeZone: TIME_ZONE, setupCode: SETUP_CODE }).listen(PORT, HOST, (err) => {
+createApp(db, { timeZone: TIME_ZONE, setupCode: SETUP_CODE, operator: OPERATOR_NAME, email: CONTACT_EMAIL }).listen(PORT, HOST, (err) => {
   if (err) throw err;
   console.log('Interest Book is running');
   if (!DATABASE_URL) {

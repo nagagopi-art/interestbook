@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { randomInt } from 'node:crypto';
 import { computeLoan } from './interest.js';
 import { validAadhaar, validPan } from './proofs.js';
+import { publicPages } from './pages.js';
 import { answer } from './chat.js';
 import { hashPassword, checkPassword, createSession, sessionUser, endSession, listDevices, removeDevice, deviceName, MAX_DEVICES } from './auth.js';
 
@@ -48,7 +49,7 @@ const toId = (v) => (/^\d{1,9}$/.test(String(v)) ? Number(v) : 0);
 const rupees = (paise) => paise / 100;
 const fmt = (paise) => '₹' + rupees(paise).toLocaleString('en-IN', { maximumFractionDigits: 2 });
 
-export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', signupsPerHour = 30, now = () => new Date() } = {}) {
+export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', signupsPerHour = 30, operator = '', email = '', now = () => new Date() } = {}) {
   const today = () => new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now());
   const pastDate = (value, label) => {
     if (date(value, label) > today()) throw bad(`The ${label} cannot be in the future`);
@@ -528,6 +529,9 @@ export function createApp(db, { timeZone = 'Asia/Kolkata', setupCode = '', signu
   });
 
   app.use('/api', () => { throw new HttpError(404, 'Not found'); });
+  const pages = publicPages({ operator, email });
+  app.get('/privacy', (_req, res) => res.type('html').send(pages.privacy));
+  app.get('/delete-account', (_req, res) => res.type('html').send(pages.deleteAccount));
   app.use(express.static(fileURLToPath(new URL('../public', import.meta.url))));
 
   app.use((err, _req, res, _next) => {

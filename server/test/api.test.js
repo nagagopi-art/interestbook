@@ -121,7 +121,7 @@ test('api on PostgreSQL', async (t) => apiTest(t, await startPostgres(t)));
 
 async function apiTest(t, newDb) {
   const db = await newDb();
-  const app = createApp(db, { now: () => new Date('2026-04-01T06:00:00Z'), setupCode: 'open-sesame', signupsPerHour: 10 });
+  const app = createApp(db, { now: () => new Date('2026-04-01T06:00:00Z'), setupCode: 'open-sesame', signupsPerHour: 10, operator: 'A <b> & Co', email: 'help@example.com' });
   const server = app.listen(0);
   t.after(() => { server.close(); server.closeAllConnections(); });
   await new Promise((r) => server.once('listening', r));
@@ -137,6 +137,9 @@ async function apiTest(t, newDb) {
   };
 
   assert.equal((await call('GET', '/loans')).status, 401);
+  const page = async (path) => (await fetch(`http://localhost:${server.address().port}${path}`)).text();
+  assert.match(await page('/privacy'), /<h1>Privacy policy<\/h1>\s*<p>.*run by A &#60;b&#62; &#38; Co\./);
+  assert.match(await page('/delete-account'), /mailto:help@example\.com/);
   assert.equal((await call('POST', '/signup', { username: 'raju', password: 'short' })).status, 400);
   const first = (await call('POST', '/signup', { username: 'raju', password: 'password1' })).body;
   token = first.token;
