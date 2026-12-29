@@ -4,7 +4,7 @@ Render runs the app. Neon keeps the data. The code comes from the GitHub reposit
 
 ## 1. Neon (the database)
 
-The project `hidden-morning-62492662` (AWS US East 2, Ohio) is already set up, and `render.yaml` puts the app in Ohio too, because the app and its database must be close together. If you use a database in another region, change `region` in `render.yaml` before the first deploy.
+The project `my-neon-project` (AWS Asia Pacific, Singapore) is already set up, and `render.yaml` puts the app in Singapore too, because the app and its database must be close together. If you use a database in another region, change `region` in `render.yaml` before the first deploy.
 
 Open the project in [console.neon.tech](https://console.neon.tech), click **Connect** and copy the connection string. It starts with `postgresql://`.
 
@@ -14,6 +14,7 @@ Keep that text secret: anyone who has it can read all the data. Do not put it in
 
 1. Sign up at [render.com](https://render.com) using **GitHub**, and allow access to this repository.
 2. Click **New > Blueprint** and choose the repository. Render reads `render.yaml`.
+   Do not choose **Static Site**: it cannot run the server.
 3. It asks for two values:
    - `DATABASE_URL`: paste the Neon connection string.
    - `SETUP_CODE`: make up a secret of at least 8 characters. You need it once, to create the account.

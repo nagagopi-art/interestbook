@@ -4,7 +4,7 @@ services:
     name: interest-book
     runtime: node
     plan: free
-    region: ohio # same place as the Neon database (AWS us-east-2)
+    region: singapore # same place as the Neon database (AWS ap-southeast-1)
     rootDir: server
     buildCommand: npm ci --omit=dev
     startCommand: npm start
